@@ -36,3 +36,6 @@ preview-*.txt
 # Ergebnisse von tools/uebersicht.py
 tools/rezepte.json
 tools/uebersicht.build.html
+
+# Knowledge-Graph: erzeugte Daten, nicht ins Repo
+graphify-out/
