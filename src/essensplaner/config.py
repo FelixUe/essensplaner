@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field
+from datetime import UTC, tzinfo
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
+
+from . import kalender
+
+log = logging.getLogger(__name__)
 
 #: Projektwurzel, wenn das Paket aus dem Repo heraus läuft.
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -351,6 +358,92 @@ class Config:
     @property
     def anthropic_api_key(self) -> str:
         return os.environ.get("ANTHROPIC_API_KEY", "")
+
+
+def _uhrzeit(roh: str, fallback: tuple[int, int], was: str) -> tuple[int, int]:
+    """'07:00' wird zu (7, 0). Unlesbares fällt auf den Standard zurück."""
+    try:
+        stunde, minute = roh.split(":")
+        return int(stunde), int(minute)
+    except (ValueError, AttributeError):
+        log.warning("%s %r unlesbar, nutze %02d:%02d", was, roh, *fallback)
+        return fallback
+
+
+def _wochentag(roh: str, was: str) -> int | None:
+    """Wochentagsname als Zahl, ``None`` heißt: die Aufgabe bleibt aus.
+
+    Ein leerer Tag schaltet sie bewusst ab. Ein Tippfehler schaltet sie
+    ebenfalls ab, aber mit Warnung – lieber eine Aufgabe weniger als ein
+    Dienst, der beim Start abbricht.
+    """
+    nummer = kalender.wochentag_nummer(roh)
+    if nummer is None and roh:
+        log.warning("%s %r ist kein Wochentag – die Aufgabe bleibt aus.", was, roh)
+    return nummer
+
+
+@dataclass(frozen=True, slots=True)
+class Termine:
+    """Die Zeitsteuerung, einmal gelesen und in Zahlen übersetzt.
+
+    In der Konfiguration stehen Wochentage und Uhrzeiten als Text, weil dort
+    "Donnerstag" lesbarer ist als "3". Der Scheduler rechnet aber mit Zahlen.
+    Diese Übersetzung samt Rückfall auf die Standardwerte passiert hier
+    einmal beim Start und nicht bei jeder Prüfung – und sie lässt sich ohne
+    Scheduler testen.
+
+    ``*_tag`` ist ``None``, wenn die Aufgabe ausgeschaltet ist.
+    """
+
+    zone: tzinfo
+    stunde: int
+    minute: int
+    erinnerung_tag: int | None
+    erinnerung_stunde: int
+    erinnerung_minute: int
+    einkauf_tag: int | None
+    einkauf_stunde: int
+    einkauf_minute: int
+    vorschlag_tag: int | None
+    vorschlag_stunde: int
+    vorschlag_minute: int
+
+    @classmethod
+    def aus_config(cls, config: Config) -> Termine:
+        stunde, minute = _uhrzeit(config.wochenmail_uhrzeit, (7, 0), "Uhrzeit")
+        erinnerung = _uhrzeit(config.erinnerung_uhrzeit, (18, 0), "Erinnerungszeit")
+        einkauf = _uhrzeit(config.mealie_einkauf_uhrzeit, (18, 0), "Mealie-Einkaufszeit")
+        vorschlag = _uhrzeit(config.vorschlag_uhrzeit, (19, 30), "Vorschlagszeit")
+        return cls(
+            zone=_zone(config.zeitzone),
+            stunde=stunde,
+            minute=minute,
+            erinnerung_tag=_wochentag(config.erinnerung_tag, "erinnerung_tag"),
+            erinnerung_stunde=erinnerung[0],
+            erinnerung_minute=erinnerung[1],
+            einkauf_tag=_wochentag(config.mealie_einkauf_tag, "mealie.einkauf_tag"),
+            einkauf_stunde=einkauf[0],
+            einkauf_minute=einkauf[1],
+            vorschlag_tag=_wochentag(config.vorschlag_tag, "ablauf.vorschlag_tag"),
+            vorschlag_stunde=vorschlag[0],
+            vorschlag_minute=vorschlag[1],
+        )
+
+
+def _zone(name: str) -> tzinfo:
+    """Die konfigurierte Zeitzone, sonst UTC.
+
+    ``zoneinfo`` braucht eine IANA-Datenbank. Die liegt auf Linux meist im
+    System, fehlt aber auf Windows und in slim-Images – deshalb ist tzdata
+    eine Abhängigkeit des Pakets. Schlägt trotzdem alles fehl, wird mit
+    ``UTC`` weitergearbeitet statt den Dienst zu beenden.
+    """
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, KeyError):
+        log.warning("Zeitzone %r nicht auflösbar (fehlt tzdata?), nutze UTC", name)
+        return UTC
 
 
 def default_config_path() -> Path:

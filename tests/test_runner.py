@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from essensplaner import data, kalender, runner
+from essensplaner.config import Termine
 from essensplaner.runner import Kontext, RunnerFehler
 from essensplaner.scheduler import Scheduler
 
@@ -277,7 +278,7 @@ def test_unbekannte_zeitzone_faellt_auf_utc_zurueck(config):
     cfg = copy.deepcopy(config)
     cfg.raw.setdefault("mail", {})["zeitzone"] = "Mars/Olympus"
     s = Scheduler(cfg)
-    assert str(s.zone) in ("UTC", "utc")
+    assert str(s.termine.zone) in ("UTC", "utc")
     # Der Dienst muss trotzdem arbeiten können.
     assert s.wochenmail_faellig(_freitag_morgen(date(2026, 12, 4)), {}) is not None
 
@@ -288,7 +289,7 @@ def test_unlesbare_uhrzeit_faellt_auf_sieben_zurueck(config):
     cfg = copy.deepcopy(config)
     cfg.raw.setdefault("mail", {})["wochenmail_uhrzeit"] = "morgens"
     s = Scheduler(cfg)
-    assert (s.stunde, s.minute) == (7, 0)
+    assert (s.termine.stunde, s.termine.minute) == (7, 0)
 
 
 # ------------------------------------------------------- Betrieb ohne SMTP
@@ -397,7 +398,7 @@ def test_erinnerung_laesst_sich_abschalten(tmp_config):
     cfg = copy.deepcopy(tmp_config)
     cfg.raw["mail"]["erinnerung_tag"] = ""
     s = Scheduler(cfg)
-    assert s.erinnerung_tag is None
+    assert s.termine.erinnerung_tag is None
     assert s.erinnerung_faellig(_abend(date(2026, 12, 3)), {}) is None
 
 
@@ -408,7 +409,7 @@ def test_unbekannter_wochentag_schaltet_die_erinnerung_ab(tmp_config):
     cfg = copy.deepcopy(tmp_config)
     cfg.raw["mail"]["erinnerung_tag"] = "Donnerstagabend"
     s = Scheduler(cfg)
-    assert s.erinnerung_tag is None
+    assert s.termine.erinnerung_tag is None
     # Die Wochenmail haengt nicht daran und bleibt faellig.
     assert s.wochenmail_faellig(_freitag_morgen(date(2026, 12, 4)), {}) == date(2026, 12, 4)
 
@@ -442,3 +443,29 @@ def test_send_reminder_erzeugt_keinen_plan(ctx):
     assert ergebnis.plan_erzeugt is False
     assert any("keinen Plan" in h for h in ergebnis.hinweise)
     assert not data.plan_vorhanden(ctx.config.plans_dir, "2026-12")
+
+
+# ------------------------------------------------- Termine ohne Scheduler
+
+
+def test_termine_lesen_die_konfigurierten_zeiten(config):
+    """Die Zeitsteuerung lässt sich ohne Scheduler prüfen."""
+    t = Termine.aus_config(config)
+    assert (t.stunde, t.minute) == (7, 0)
+    assert kalender.WOCHENTAGE[t.erinnerung_tag] == "Donnerstag"
+    assert (t.erinnerung_stunde, t.erinnerung_minute) == (18, 0)
+    assert kalender.WOCHENTAGE[t.vorschlag_tag] == "Mittwoch"
+    assert (t.vorschlag_stunde, t.vorschlag_minute) == (19, 30)
+
+
+def test_termine_ohne_tag_schalten_die_aufgabe_ab(config):
+    """Leer heisst aus - und reisst die uebrigen Termine nicht mit."""
+    import copy
+
+    cfg = copy.deepcopy(config)
+    cfg.raw["mail"]["erinnerung_tag"] = ""
+    cfg.raw["ablauf"]["vorschlag_tag"] = "Mittwochabend"
+    t = Termine.aus_config(cfg)
+    assert t.erinnerung_tag is None
+    assert t.vorschlag_tag is None
+    assert (t.stunde, t.minute) == (7, 0)

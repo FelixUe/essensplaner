@@ -26,11 +26,10 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from datetime import UTC, date, datetime, timedelta, tzinfo
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from datetime import date, datetime, timedelta
 
 from . import kalender, wochenablauf
-from .config import Config
+from .config import Config, Termine
 from .runner import (
     Kontext,
     einkauf_nach_mealie,
@@ -52,77 +51,22 @@ TICK_SEKUNDEN = 30
 MONATS_VERSATZ_MINUTEN = 30
 
 
-def _zone(config: Config) -> tzinfo:
-    """Die konfigurierte Zeitzone, sonst UTC.
-
-    ``zoneinfo`` braucht eine IANA-Datenbank. Die liegt auf Linux meist im
-    System, fehlt aber auf Windows und in slim-Images – deshalb ist tzdata
-    eine Abhängigkeit des Pakets. Schlägt trotzdem alles fehl, wird mit
-    ``timezone.utc`` weitergearbeitet statt den Dienst zu beenden.
-    """
-    try:
-        return ZoneInfo(config.zeitzone)
-    except (ZoneInfoNotFoundError, ValueError, KeyError):
-        log.warning("Zeitzone %r nicht auflösbar (fehlt tzdata?), nutze UTC", config.zeitzone)
-        return UTC
-
-
-def _parse_uhrzeit(roh: str, fallback: tuple[int, int], was: str) -> tuple[int, int]:
-    try:
-        stunde, minute = roh.split(":")
-        return int(stunde), int(minute)
-    except (ValueError, AttributeError):
-        log.warning("%s %r unlesbar, nutze %02d:%02d", was, roh, *fallback)
-        return fallback
-
-
-def _uhrzeit(config: Config) -> tuple[int, int]:
-    return _parse_uhrzeit(config.wochenmail_uhrzeit, (7, 0), "Uhrzeit")
-
-
 class Scheduler:
     """Prüft im Takt, ob eine Aufgabe fällig ist, und führt sie aus."""
 
     def __init__(self, config: Config) -> None:
         self.config = config
-        self.zone = _zone(config)
-        self.stunde, self.minute = _uhrzeit(config)
-        # None heißt: keine Erinnerung. Ein leerer oder unbekannter Tag in der
-        # Konfiguration schaltet sie ab, statt den Scheduler scheitern zu
-        # lassen – die Wochenmail ist wichtiger als die Erinnerung.
-        self.erinnerung_tag = kalender.wochentag_nummer(self.config.erinnerung_tag)
-        if self.erinnerung_tag is None and self.config.erinnerung_tag:
-            log.warning(
-                "erinnerung_tag %r ist kein Wochentag – die Erinnerung bleibt aus.",
-                self.config.erinnerung_tag,
-            )
-        self.erinnerung_stunde, self.erinnerung_minute = _parse_uhrzeit(
-            self.config.erinnerung_uhrzeit, (18, 0), "Erinnerungszeit"
-        )
-        self.einkauf_tag = kalender.wochentag_nummer(self.config.mealie_einkauf_tag)
-        if self.einkauf_tag is None and self.config.mealie_einkauf_tag:
-            log.warning(
-                "mealie.einkauf_tag %r ist kein Wochentag – der Mealie-Einkauf bleibt aus.",
-                self.config.mealie_einkauf_tag,
-            )
-        self.einkauf_stunde, self.einkauf_minute = _parse_uhrzeit(
-            self.config.mealie_einkauf_uhrzeit, (18, 0), "Mealie-Einkaufszeit"
-        )
-        self.vorschlag_tag = kalender.wochentag_nummer(self.config.vorschlag_tag)
-        if self.vorschlag_tag is None and self.config.vorschlag_tag:
-            log.warning(
-                "ablauf.vorschlag_tag %r ist kein Wochentag – der Vorschlag bleibt aus.",
-                self.config.vorschlag_tag,
-            )
-        self.vorschlag_stunde, self.vorschlag_minute = _parse_uhrzeit(
-            self.config.vorschlag_uhrzeit, (19, 30), "Vorschlagszeit"
-        )
+        # Wochentage und Uhrzeiten stehen als Text in der Konfiguration und
+        # werden einmal beim Start übersetzt, nicht bei jeder Prüfung. Ein
+        # ausgeschalteter oder vertippter Tag heißt dort ``None`` – die
+        # Wochenmail ist wichtiger als die Erinnerung.
+        self.termine = Termine.aus_config(config)
 
     # ------------------------------------------------------------ Fälligkeit
 
     def _nach_uhrzeit(self, jetzt: datetime, versatz_minuten: int = 0) -> bool:
         termin = jetzt.replace(
-            hour=self.stunde, minute=self.minute, second=0, microsecond=0
+            hour=self.termine.stunde, minute=self.termine.minute, second=0, microsecond=0
         ) + timedelta(minutes=versatz_minuten)
         # Ein Fenster von zwei Stunden, damit ein Neustart am Morgen die Mail
         # noch auslöst, ein Neustart am Abend aber nicht.
@@ -146,13 +90,16 @@ class Scheduler:
         nicht zum Frühstück: deshalb ein eigenes Zeitfenster statt des
         Versatzes, mit dem die Monatsmail an der Wochenmail hängt.
         """
-        if self.erinnerung_tag is None:
+        if self.termine.erinnerung_tag is None:
             return None
         heute = jetzt.date()
-        if heute.weekday() != self.erinnerung_tag:
+        if heute.weekday() != self.termine.erinnerung_tag:
             return None
         termin = jetzt.replace(
-            hour=self.erinnerung_stunde, minute=self.erinnerung_minute, second=0, microsecond=0
+            hour=self.termine.erinnerung_stunde,
+            minute=self.termine.erinnerung_minute,
+            second=0,
+            microsecond=0,
         )
         if not termin <= jetzt < termin + timedelta(hours=2):
             return None
@@ -163,13 +110,16 @@ class Scheduler:
 
     def mealie_einkauf_faellig(self, jetzt: datetime, state: dict[str, str]) -> date | None:
         """Der Freitag, dessen Zettel jetzt nach Mealie gehört – oder ``None``."""
-        if self.einkauf_tag is None or not self.config.mealie_konfiguriert:
+        if self.termine.einkauf_tag is None or not self.config.mealie_konfiguriert:
             return None
         heute = jetzt.date()
-        if heute.weekday() != self.einkauf_tag:
+        if heute.weekday() != self.termine.einkauf_tag:
             return None
         termin = jetzt.replace(
-            hour=self.einkauf_stunde, minute=self.einkauf_minute, second=0, microsecond=0
+            hour=self.termine.einkauf_stunde,
+            minute=self.termine.einkauf_minute,
+            second=0,
+            microsecond=0,
         )
         if not termin <= jetzt < termin + timedelta(hours=2):
             return None
@@ -180,13 +130,16 @@ class Scheduler:
 
     def vorschlag_faellig(self, jetzt: datetime, state: dict[str, str]) -> date | None:
         """Der Freitag, dessen Gerichte jetzt per Push vorgeschlagen werden – oder ``None``."""
-        if self.vorschlag_tag is None or not wochenablauf.ntfy_konfiguriert():
+        if self.termine.vorschlag_tag is None or not wochenablauf.ntfy_konfiguriert():
             return None
         heute = jetzt.date()
-        if heute.weekday() != self.vorschlag_tag:
+        if heute.weekday() != self.termine.vorschlag_tag:
             return None
         termin = jetzt.replace(
-            hour=self.vorschlag_stunde, minute=self.vorschlag_minute, second=0, microsecond=0
+            hour=self.termine.vorschlag_stunde,
+            minute=self.termine.vorschlag_minute,
+            second=0,
+            microsecond=0,
         )
         if not termin <= jetzt < termin + timedelta(hours=2):
             return None
@@ -216,7 +169,7 @@ class Scheduler:
 
     def tick(self, jetzt: datetime | None = None) -> list[str]:
         """Einmal prüfen und fällige Aufgaben ausführen."""
-        jetzt = jetzt or datetime.now(self.zone)
+        jetzt = jetzt or datetime.now(self.termine.zone)
         state = lade_state(self.config)
         erledigt: list[str] = []
 
@@ -333,39 +286,39 @@ class Scheduler:
             level=logging.INFO,
             format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
         )
-        jetzt = datetime.now(self.zone)
+        jetzt = datetime.now(self.termine.zone)
         log.info(
             "Scheduler gestartet. Zeitzone %s, Wochenmail Freitag %02d:%02d, "
             "Monatsplan am vorletzten Freitag %02d:%02d. Jetzt ist %s.",
             self.config.zeitzone,
-            self.stunde,
-            self.minute,
-            (self.stunde + (self.minute + MONATS_VERSATZ_MINUTEN) // 60) % 24,
-            (self.minute + MONATS_VERSATZ_MINUTEN) % 60,
+            self.termine.stunde,
+            self.termine.minute,
+            (self.termine.stunde + (self.termine.minute + MONATS_VERSATZ_MINUTEN) // 60) % 24,
+            (self.termine.minute + MONATS_VERSATZ_MINUTEN) % 60,
             jetzt.strftime("%Y-%m-%d %H:%M %Z"),
         )
-        if self.erinnerung_tag is None:
+        if self.termine.erinnerung_tag is None:
             log.info("Erinnerung aus (erinnerung_tag ist nicht gesetzt).")
         else:
             log.info(
                 "Erinnerung %s %02d:%02d für den Einkauf am Folgetag.",
-                kalender.WOCHENTAGE[self.erinnerung_tag],
-                self.erinnerung_stunde,
-                self.erinnerung_minute,
+                kalender.WOCHENTAGE[self.termine.erinnerung_tag],
+                self.termine.erinnerung_stunde,
+                self.termine.erinnerung_minute,
             )
-        if wochenablauf.ntfy_konfiguriert() and self.vorschlag_tag is not None:
+        if wochenablauf.ntfy_konfiguriert() and self.termine.vorschlag_tag is not None:
             log.info(
                 "Vorschlag per ntfy %s %02d:%02d für die Woche ab Freitag.",
-                kalender.WOCHENTAGE[self.vorschlag_tag],
-                self.vorschlag_stunde,
-                self.vorschlag_minute,
+                kalender.WOCHENTAGE[self.termine.vorschlag_tag],
+                self.termine.vorschlag_stunde,
+                self.termine.vorschlag_minute,
             )
-        if self.config.mealie_konfiguriert and self.einkauf_tag is not None:
+        if self.config.mealie_konfiguriert and self.termine.einkauf_tag is not None:
             log.info(
                 "Mealie-Einkauf spätestens %s %02d:%02d in die Liste %r.",
-                kalender.WOCHENTAGE[self.einkauf_tag],
-                self.einkauf_stunde,
-                self.einkauf_minute,
+                kalender.WOCHENTAGE[self.termine.einkauf_tag],
+                self.termine.einkauf_stunde,
+                self.termine.einkauf_minute,
                 self.config.mealie_einkaufsliste,
             )
         if self.config.smtp.konfiguriert:
