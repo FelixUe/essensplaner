@@ -21,6 +21,10 @@ wird, deshalb merkt sich die Datei die erledigten Wochen.
 Nur haltbare Zutaten. Für Frischware wäre die Rechnung falsch: ein halbes
 Kilo Tomaten liegt nächste Woche nicht mehr im Kühlschrank.
 
+Dass der Schrank nur rechnerisch stimmt, ist eingeplant: die Oberfläche
+zeigt den Bestand unter „Vorrat" und lässt ihn von Hand korrigieren
+(:func:`setze`, :func:`leere`).
+
 ``plans/vorrat.json`` ist Laufzeitstand und liegt im Volume, nicht im Repo.
 Von Hand gepflegte Vorräte stehen weiter in ``data/bestand.yaml``; wo beide
 dieselbe Zutat nennen, gilt die gebuchte Zahl.
@@ -101,6 +105,49 @@ def speichere(config: Config, bestand: Bestand) -> Path:
         newline="\n",
     )
     return datei
+
+
+class VorratFehler(ValueError):
+    """Eine Eingabe von Hand passt nicht zum Bestand."""
+
+
+def setze(config: Config, slug: str, menge: float, einheit: str = "") -> Bestand:
+    """Einen Posten von Hand setzen. ``menge <= 0`` nimmt ihn heraus.
+
+    Die Buchung rechnet, der Mensch sieht nach: steht die Dose halb leer im
+    Regal, gilt die Zahl von Hand. ``einheit`` ist nur für neue Posten
+    nötig, sonst bleibt die des Bestands stehen - eine andere Dimension
+    wäre ein Rechenfehler und wird abgelehnt.
+    """
+    bestand = lade(config)
+    alt = bestand.stand.get(slug)
+    quelle = einheit or (alt[1] if alt else "")
+    if not quelle:
+        raise VorratFehler(f"{slug}: ohne Einheit lässt sich nichts eintragen.")
+    gerechnet, basis = units.in_basis(menge, quelle)
+    if alt and basis != alt[1]:
+        raise VorratFehler(
+            f"{slug}: {units.einheit_anzeige(basis)} passt nicht zu "
+            f"{units.einheit_anzeige(alt[1])} im Schrank."
+        )
+    if gerechnet > 0:
+        bestand.stand[slug] = (round(gerechnet, 3), basis)
+    else:
+        bestand.stand.pop(slug, None)
+    speichere(config, bestand)
+    return bestand
+
+
+def leere(config: Config) -> Bestand:
+    """Nach einer Inventur: der Schrank ist leer.
+
+    Die gebuchten Wochen bleiben stehen. Sie sagen nur, was schon verrechnet
+    ist, und dürfen nach einem Nullstand nicht noch einmal laufen.
+    """
+    bestand = lade(config)
+    bestand.stand.clear()
+    speichere(config, bestand)
+    return bestand
 
 
 def zusammen(config: Config) -> dict[str, tuple[float, str]]:

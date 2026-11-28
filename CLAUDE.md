@@ -94,7 +94,9 @@ diesem Rauchtest noch scheitern, wenn eine Datei nicht ins Image kommt.
   Erzeugen einer Liste nichts schreiben: `mealie-einkauf` ist die einzige
   Stelle, die bucht, und jede Woche genau einmal (`gebucht` in der Datei).
   Ohne Plan zur Woche wird gar nicht gebucht – eine halbe Rechnung führt den
-  Schrank zu voll und streicht den nächsten Einkauf. **Innerhalb des Syncs
+  Schrank zu voll und streicht den nächsten Einkauf. Von Hand korrigiert
+  wird er unter `/vorrat` in der Oberfläche; die gebuchten Wochen bleiben
+  dabei stehen. **Innerhalb des Syncs
   gilt: erst buchen, dann rechnen.** `abgelaufenes()` liest nur, danach wird
   gebucht, der Bestand neu geladen und erst dann die neue Liste gerechnet –
   sonst wirken die Reste eine Woche zu spät.

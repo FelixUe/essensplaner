@@ -151,6 +151,7 @@
 <p>
   <a class="knopf" href="{{ url_for('woche_ansehen', monat=monat, freitag=woche.start.isoformat()) }}">Zurück zur Woche</a>
   <a class="knopf" href="{{ url_for('grundeinkauf') }}">Speicher verwalten</a>
+  <a class="knopf" href="{{ url_for('vorrat_ansehen') }}">Vorrat</a>
   <form method="post" id="zuruecksetzen" style="display: inline;"
         {% if not abgewaehlt %}hidden{% endif %}
         action="{{ url_for('einkauf_zuruecksetzen', monat=monat, freitag=woche.start.isoformat()) }}">

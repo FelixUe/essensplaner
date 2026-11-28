@@ -287,10 +287,20 @@ Der Rest steht in `vorrat.json` im Volume und wird von den nächsten Listen
 abgezogen; deckt er den Bedarf, fehlt die Zutat auf dem Zettel. Gebucht wird
 beim nächsten `mealie-einkauf`, bevor die neue Liste gerechnet wird, und jede
 Woche genau einmal – was letzten Freitag im Wagen lag, zieht also schon diesen
-Zettel herunter. Nur haltbare Zutaten – ein halbes Kilo Tomaten
-liegt nächste Woche nicht mehr im Kühlschrank. Was von Hand in
-`data/bestand.yaml` steht, gilt weiter; nennen beide dieselbe Zutat, gewinnt
-die gebuchte Zahl.
+Zettel herunter. Nur haltbare Zutaten – ein halbes Kilo Tomaten liegt
+nächste Woche nicht mehr im Kühlschrank. Was von Hand in `data/bestand.yaml`
+steht, gilt weiter; nennen beide dieselbe Zutat, gewinnt die gebuchte Zahl.
+
+Eine Rechnung geht auseinander: eine Packung war schon halb leer, etwas ist
+verdorben, etwas stand längst im Regal. Deshalb zeigt die Oberfläche den
+Bestand unter **Vorrat** – verlinkt vom Einkaufszettel – und lässt jede Zahl
+richtigstellen: Menge überschreiben, „Aufgebraucht“ für den ganzen Posten,
+„Inventur: alles auf null“ für den ganzen Schrank. Was der Einkauf nicht
+mitbekommen hat, lässt sich dort eintragen; haltbare Zutaten aus den
+Stammdaten, in ihrer Basiseinheit. Die verrechneten Wochen bleiben dabei
+stehen, sonst würde derselbe Einkauf zweimal gebucht. Der Zettel liest den
+Bestand bei jedem Aufruf neu – eine Korrektur wirkt sofort, nicht erst nach
+dem nächsten Rollout.
 
 ### Monatsplan in Mealies Speiseplan
 
@@ -472,7 +482,7 @@ src/essensplaner/
   cli.py                 Kommandozeile
   web.py                 Weboberfläche (Flask, nur mit Passwort)
   templates/web/         Vorlagen der Oberfläche (Monat, Einkauf, Ändern,
-                         Rezepte, Merkliste, Grundeinkauf)
+                         Rezepte, Merkliste, Grundeinkauf, Vorrat)
 tools/protein_sync.py    Proteinangaben mit der Nachrechnung abgleichen
 tools/uebersicht.py      alle Rezepte als JSON und als Seite zum Durchsehen
 tests/                   die sechs Akzeptanzkriterien und alles darum
@@ -572,9 +582,6 @@ Aus der Spec noch offen:
 
 - Bewertung per Link in der Mail (👍/👎), die auf die Gewichtung wirkt.
 - Tausch-Link „Gericht ersetzen“ für einzelne Slots.
-- Vorrat in der Oberfläche zeigen und korrigieren. Gebucht wird er schon
-  (siehe „Vorrat“), aber nachsehen und geradeziehen lässt er sich nur in
-  `vorrat.json` und `data/bestand.yaml`.
 - Export in eine Einkaufs-App wie Bring!.
 - Rezeptvorschläge über die Claude API. Vorgesehen ist eine
   Review-Warteschlange unter `data/recipes/_pending/`; Vorschläge werden erst

@@ -40,7 +40,7 @@ from flask import (
     url_for,
 )
 
-from . import data, kalender, katalog, shopping, units, wochenablauf
+from . import data, kalender, katalog, shopping, units, vorrat, wochenablauf
 from .editing import (
     AenderungsFehler,
     finde_mahlzeit,
@@ -484,13 +484,16 @@ def erstelle_app(ctx: Kontext, passwort: str | None = None) -> Flask:
         """
         _, woche = _woche_holen(monat, freitag)
         zeilen, eigen = shopping.lade_grundeinkauf(ctx.config)
-        frisch = shopping.frischeliste(woche, kat.rezepte, ctx.zutaten, ctx.config, ctx.bestand)
-        vorrat = shopping.wochen_pantry_liste(
-            woche, kat.rezepte, ctx.zutaten, ctx.config, ctx.bestand
+        # Frisch gelesen, nicht der Stand vom Containerstart: der Vorrat
+        # wird in der Oberfläche korrigiert und beim Einkauf gebucht.
+        bestand = vorrat.zusammen(ctx.config)
+        frisch = shopping.frischeliste(woche, kat.rezepte, ctx.zutaten, ctx.config, bestand)
+        vorrat_liste = shopping.wochen_pantry_liste(
+            woche, kat.rezepte, ctx.zutaten, ctx.config, bestand
         )
         abgewaehlt = shopping.lade_abwahl(ctx.config, woche.start.isoformat())
         extra = shopping.lade_extra(ctx.config, woche.start.isoformat())
-        gruppen = shopping.zettel_posten(frisch, vorrat, zeilen, abgewaehlt, extra)
+        gruppen = shopping.zettel_posten(frisch, vorrat_liste, zeilen, abgewaehlt, extra)
         offen = sum(1 for _, posten in gruppen for p in posten if not p.abgewaehlt)
         return render_template(
             "einkauf.html.j2",
@@ -868,6 +871,134 @@ def erstelle_app(ctx: Kontext, passwort: str | None = None) -> Flask:
             shopping.grundeinkauf_entfernen(ctx.config, text)
         flash(f"{text} ist nicht mehr im Speicher.", "hinweis")
         return redirect(url_for("grundeinkauf"))
+
+    # ------------------------------------------------------------- Vorrat
+
+    def _menge_lesen(feld: str = "menge") -> float:
+        """Eine Mengenangabe aus dem Formular, auch mit Komma."""
+        roh = (request.form.get(feld) or "").strip().replace(",", ".")
+        try:
+            return float(roh or 0)
+        except ValueError:
+            abort(400, f"{roh!r} ist keine Menge.")
+
+    def _letzter_freitag(wochen: list[str]) -> date | None:
+        """Der jüngste gebuchte Freitag, falls es einen lesbaren gibt."""
+        tage = []
+        for w in wochen:
+            try:
+                tage.append(date.fromisoformat(w))
+            except ValueError:
+                continue
+        return max(tage) if tage else None
+
+    @app.get("/vorrat")
+    def vorrat_ansehen():
+        """Was der Einkauf übrig gelassen hat – und was davon stimmt.
+
+        Der Bestand wird gerechnet (gekauft minus verbraucht), und eine
+        Rechnung geht auseinander: eine Packung war schon halb leer, etwas
+        ist verdorben, etwas stand schon im Regal. Deshalb steht hier jede
+        Zahl zum Korrigieren. Geändert wird nur der gebuchte Teil; was in
+        ``data/bestand.yaml`` steht, gehört zu den Stammdaten im Repo.
+        """
+        gebucht = vorrat.lade(ctx.config)
+        posten = []
+        for slug, (menge, einheit) in gebucht.stand.items():
+            zutat = ctx.zutaten.get(slug)
+            posten.append(
+                {
+                    "slug": slug,
+                    "name": zutat.name if zutat else slug,
+                    "abteilung": zutat.department if zutat else "",
+                    "unbekannt": zutat is None,
+                    "menge": menge,
+                    # Fürs Eingabefeld: 970 statt 970.0, 36.25 bleibt stehen.
+                    "feld": f"{menge:g}",
+                    "einheit": einheit,
+                    "text": units.formatiere(menge, einheit),
+                }
+            )
+        posten.sort(key=lambda p: (p["name"].casefold(), p["slug"]))
+
+        # Nur haltbare Zutaten lassen sich buchen, und was schon im Schrank
+        # steht, wird oben geändert statt unten neu angelegt.
+        drin = set(gebucht.stand)
+        waehlbar = [
+            {
+                "slug": z.slug,
+                "name": z.name,
+                "einheit": units.einheit_anzeige(units.basis_einheit(z.pack_unit)),
+            }
+            for z in sorted(ctx.zutaten.values(), key=lambda z: z.name.casefold())
+            if z.is_pantry and z.slug not in drin
+        ]
+        von_hand = shopping.lade_bestand(ctx.config.data_dir / "bestand.yaml")
+        return render_template(
+            "vorrat.html.j2",
+            posten=posten,
+            waehlbar=waehlbar,
+            verrechnet_bis=_letzter_freitag(gebucht.gebucht),
+            von_hand=[
+                {
+                    "name": (ctx.zutaten[s].name if s in ctx.zutaten else s),
+                    "text": units.formatiere(m, e),
+                }
+                for s, (m, e) in sorted(von_hand.items())
+                if s not in drin
+            ],
+            config=ctx.config,
+        )
+
+    @app.post("/vorrat/aendern")
+    def vorrat_aendern():
+        """Eine Zahl richtigstellen – oder den Posten aufgebraucht melden."""
+        csrf_pruefen()
+        slug = (request.form.get("slug") or "").strip()
+        menge = _menge_lesen()
+        try:
+            with data.PLAN_SPERRE:
+                vorrat.setze(ctx.config, slug, menge)
+                ctx.bestand = vorrat.zusammen(ctx.config)
+        except vorrat.VorratFehler as exc:
+            flash(str(exc), "fehler")
+        else:
+            name = ctx.zutaten[slug].name if slug in ctx.zutaten else slug
+            if menge > 0:
+                flash(f"{name}: {units.formatiere(*ctx.bestand[slug])} im Schrank.", "erfolg")
+            else:
+                flash(f"{name} ist aufgebraucht.", "hinweis")
+        return redirect(url_for("vorrat_ansehen"))
+
+    @app.post("/vorrat/anlegen")
+    def vorrat_anlegen():
+        """Etwas eintragen, das der Einkauf nicht mitbekommen hat."""
+        csrf_pruefen()
+        slug = (request.form.get("slug") or "").strip()
+        zutat = ctx.zutaten.get(slug)
+        if zutat is None or not zutat.is_pantry:
+            flash("Nur haltbare Zutaten aus den Stammdaten lassen sich eintragen.", "fehler")
+            return redirect(url_for("vorrat_ansehen"))
+        menge = _menge_lesen()
+        try:
+            with data.PLAN_SPERRE:
+                vorrat.setze(ctx.config, slug, menge, units.basis_einheit(zutat.pack_unit))
+                ctx.bestand = vorrat.zusammen(ctx.config)
+        except vorrat.VorratFehler as exc:
+            flash(str(exc), "fehler")
+        else:
+            flash(f"{zutat.name} steht im Schrank.", "erfolg")
+        return redirect(url_for("vorrat_ansehen"))
+
+    @app.post("/vorrat/leeren")
+    def vorrat_leeren():
+        """Nach einer Inventur: alles auf null, die Buchungen bleiben."""
+        csrf_pruefen()
+        with data.PLAN_SPERRE:
+            vorrat.leere(ctx.config)
+            ctx.bestand = vorrat.zusammen(ctx.config)
+        flash("Der Schrank steht auf null. Der nächste Einkauf rechnet von hier weiter.", "hinweis")
+        return redirect(url_for("vorrat_ansehen"))
 
     # ---------------------------------------------------------- Rezepte
 

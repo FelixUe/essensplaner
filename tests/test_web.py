@@ -15,7 +15,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from essensplaner import data, katalog, rules, shopping, web
+from essensplaner import data, katalog, rules, shopping, vorrat, web
 from essensplaner.runner import Kontext
 
 PASSWORT = "geheim-fuer-den-test"
@@ -1231,3 +1231,120 @@ def test_der_knopf_meldet_was_in_mealie_passiert_ist(angemeldet, monkeypatch):
     assert "Speiseplan in Mealie: 1 neu" in text
     assert "gibt-es-nicht" not in text
     assert "1 Rezepte fehlen in Mealie" in text
+
+
+# ------------------------------------------------------ Vorrat im Web
+
+
+@pytest.fixture
+def gewuerz(zutaten):
+    """Eine haltbare Zutat, die es in den Stammdaten wirklich gibt."""
+    return next(z for z in zutaten.values() if z.is_pantry and z.pack_unit in ("g", "kg"))
+
+
+def test_vorrat_zeigt_den_gebuchten_bestand(angemeldet, config, gewuerz):
+    vorrat.speichere(
+        config,
+        vorrat.Bestand(stand={gewuerz.slug: (40.0, "g")}, gebucht=["2026-11-27"]),
+    )
+    text = angemeldet.get("/vorrat").get_data(as_text=True)
+    assert gewuerz.name in text
+    assert "40 g" in text
+    assert "verrechnet bis 27.11." in text
+
+
+def test_vorrat_von_hand_richtigstellen(angemeldet, config, gewuerz):
+    """Die Dose war schon halb leer – dann gilt die Zahl von Hand."""
+    vorrat.speichere(config, vorrat.Bestand(stand={gewuerz.slug: (40.0, "g")}))
+    seite = angemeldet.get("/vorrat")
+    antwort = angemeldet.post(
+        "/vorrat/aendern",
+        data={"csrf": _token(seite.data), "slug": gewuerz.slug, "menge": "20,5"},
+        follow_redirects=True,
+    )
+    assert antwort.status_code == 200
+    assert vorrat.lade(config).stand == {gewuerz.slug: (20.5, "g")}
+
+
+def test_vorrat_aufgebraucht_verschwindet(angemeldet, config, gewuerz):
+    vorrat.speichere(config, vorrat.Bestand(stand={gewuerz.slug: (40.0, "g")}))
+    seite = angemeldet.get("/vorrat")
+    angemeldet.post(
+        "/vorrat/aendern",
+        data={"csrf": _token(seite.data), "slug": gewuerz.slug, "menge": "0"},
+        follow_redirects=True,
+    )
+    assert vorrat.lade(config).stand == {}
+
+
+def test_vorrat_eintragen_rechnet_in_die_basiseinheit(angemeldet, config, gewuerz):
+    seite = angemeldet.get("/vorrat")
+    angemeldet.post(
+        "/vorrat/anlegen",
+        data={"csrf": _token(seite.data), "slug": gewuerz.slug, "menge": "250"},
+        follow_redirects=True,
+    )
+    assert vorrat.lade(config).stand == {gewuerz.slug: (250.0, "g")}
+
+
+def test_frischware_kommt_nicht_in_den_vorrat(angemeldet, config, zutaten):
+    """Ein halbes Kilo Tomaten liegt nächste Woche nicht mehr im Kühlschrank."""
+    frisch = next(z for z in zutaten.values() if not z.is_pantry)
+    seite = angemeldet.get("/vorrat")
+    antwort = angemeldet.post(
+        "/vorrat/anlegen",
+        data={"csrf": _token(seite.data), "slug": frisch.slug, "menge": "500"},
+        follow_redirects=True,
+    )
+    assert "Nur haltbare Zutaten" in antwort.get_data(as_text=True)
+    assert vorrat.lade(config).stand == {}
+
+
+def test_inventur_setzt_alles_auf_null(angemeldet, config, gewuerz):
+    """Der Stand geht, die verrechneten Wochen bleiben – sonst wird doppelt gebucht."""
+    vorrat.speichere(
+        config,
+        vorrat.Bestand(stand={gewuerz.slug: (40.0, "g")}, gebucht=["2026-11-27"]),
+    )
+    seite = angemeldet.get("/vorrat")
+    angemeldet.post("/vorrat/leeren", data={"csrf": _token(seite.data)}, follow_redirects=True)
+    gelesen = vorrat.lade(config)
+    assert gelesen.stand == {}
+    assert gelesen.gebucht == ["2026-11-27"]
+
+
+def test_vorrat_ohne_token_geht_nicht(angemeldet, gewuerz):
+    assert angemeldet.post("/vorrat/aendern", data={"slug": gewuerz.slug}).status_code == 400
+    assert angemeldet.post("/vorrat/anlegen", data={"slug": gewuerz.slug}).status_code == 400
+    assert angemeldet.post("/vorrat/leeren", data={}).status_code == 400
+
+
+def test_keine_menge_ist_eine_schlechte_anfrage(angemeldet, gewuerz):
+    seite = angemeldet.get("/vorrat")
+    antwort = angemeldet.post(
+        "/vorrat/aendern",
+        data={"csrf": _token(seite.data), "slug": gewuerz.slug, "menge": "viel"},
+    )
+    assert antwort.status_code == 400
+
+
+def test_der_zettel_zieht_den_korrigierten_vorrat_sofort_ab(
+    angemeldet, config, plan, rezepte, zutaten
+):
+    """Ohne Neustart: der Einkaufszettel liest den Vorrat bei jedem Aufruf.
+
+    Stünde hier der Stand vom Containerstart, wäre eine Korrektur in der
+    Oberfläche erst nach dem nächsten Rollout zu sehen.
+    """
+    woche = plan.weeks[0]
+    pfad = f"/monat/{MONAT}/woche/{woche.start.isoformat()}/einkauf"
+    bedarf = shopping.pantry_bedarf(woche, rezepte, zutaten, config)
+    slug, (menge, einheit) = sorted(bedarf.items())[0]
+    name = zutaten[slug].name
+    vorher = angemeldet.get(pfad).get_data(as_text=True).count(name)
+    assert vorher
+
+    vorrat.speichere(config, vorrat.Bestand(stand={slug: (menge * 10, einheit)}))
+    # Der Posten faellt vom Zettel. Steht der Name zusaetzlich als Zeile im
+    # Speicher, bleibt die stehen - deshalb weniger statt keiner.
+    assert angemeldet.get(pfad).get_data(as_text=True).count(name) < vorher

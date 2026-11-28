@@ -1,0 +1,149 @@
+{% extends "basis.html.j2" %}
+{% block titel %}Vorrat – Essensplaner{% endblock %}
+
+{% block inhalt %}
+<h1>Vorrat</h1>
+<p class="leise">
+  Was der letzte Einkauf übrig gelassen hat. Gerechnet wird gekauft minus
+  verbraucht – gebucht beim Übertragen des Zettels, eine Woche genau einmal.
+  Was hier steht, zieht die nächsten Einkaufslisten herunter: deckt der
+  Bestand den Bedarf, fehlt die Zutat auf dem Zettel.
+</p>
+
+<style>
+  .vorrat-zeile { align-items: center; }
+  .vorrat-zeile .gericht { flex: 1 1 14ch; }
+  form.menge-form {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex: 0 1 auto;
+  }
+  form.menge-form input[type="text"] {
+    width: 7em;
+    flex: 0 0 auto;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  form.menge-form .einheit {
+    color: var(--ink-leise);
+    font-size: 13px;
+    min-width: 3.5em;
+  }
+  .neu-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    width: 100%;
+  }
+  .neu-form select { flex: 1 1 200px; min-width: 0; }
+  .neu-form input[type="text"] { flex: 0 0 7em; text-align: right; }
+</style>
+
+<section class="karte">
+  <div class="kopf">
+    <h2>Im Schrank</h2>
+    <span class="spanne">
+      {{ posten | length }} Posten
+      {%- if verrechnet_bis %} · verrechnet bis {{ verrechnet_bis | datum_kurz }}{% endif %}
+    </span>
+  </div>
+
+  {% for p in posten %}
+    <div class="zeile vorrat-zeile">
+      <div class="gericht">
+        <div class="name">{{ p.name }}</div>
+        <div class="unten">
+          {{ p.text }}{% if p.abteilung %} · {{ p.abteilung }}{% endif %}
+          {%- if p.unbekannt %} · <span class="marke warnung">unbekannte Zutat</span>{% endif %}
+        </div>
+      </div>
+      {# Eine Zahl je Zeile: der Schrank wird im Vorbeigehen korrigiert,
+         nicht am Schreibtisch in einem großen Formular. #}
+      <form class="menge-form" method="post" action="{{ url_for("vorrat_aendern") }}">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="slug" value="{{ p.slug }}">
+        <input type="text" name="menge" value="{{ p.feld }}" inputmode="decimal"
+               aria-label="Menge {{ p.name }}">
+        <span class="einheit">{{ p.einheit }}</span>
+        <button class="knopf" type="submit">Speichern</button>
+      </form>
+      <form method="post" action="{{ url_for("vorrat_aendern") }}">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="slug" value="{{ p.slug }}">
+        <input type="hidden" name="menge" value="0">
+        <button class="knopf" type="submit" title="Nichts mehr davon da">Aufgebraucht</button>
+      </form>
+    </div>
+  {% else %}
+    <div class="zeile">
+      <span class="gericht">
+        Der Schrank ist leer. Er füllt sich beim nächsten Einkauf von selbst –
+        aus dem, was in Mealie abgehakt wurde und nicht verkocht ist.
+      </span>
+    </div>
+  {% endfor %}
+</section>
+
+<section class="karte">
+  <div class="kopf">
+    <h2>Etwas eintragen</h2>
+    <span class="spanne">für das, was der Einkauf nicht mitbekommen hat</span>
+  </div>
+  <div class="zeile" style="display: block;">
+    <form class="neu-form" method="post" action="{{ url_for("vorrat_anlegen") }}">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <select name="slug" aria-label="Zutat" required>
+        <option value="">Zutat wählen …</option>
+        {% for z in waehlbar %}
+          <option value="{{ z.slug }}">{{ z.name }} – in {{ z.einheit }}</option>
+        {% endfor %}
+      </select>
+      <input type="text" name="menge" placeholder="500" inputmode="decimal" required
+             aria-label="Menge">
+      <button class="knopf haupt" type="submit">Eintragen</button>
+    </form>
+  </div>
+</section>
+
+{% if von_hand %}
+  <section class="karte">
+    <div class="kopf">
+      <h2>Dauerhaft im Haus</h2>
+      <span class="spanne">aus den Stammdaten</span>
+    </div>
+    {% for v in von_hand %}
+      <div class="zeile">
+        <span class="gericht"><span class="name">{{ v.name }}</span></span>
+        <span class="tag" style="flex: 0 0 auto;">{{ v.text }}</span>
+      </div>
+    {% endfor %}
+    <div class="zeile">
+      <span class="gericht leise" style="margin: 0;">
+        Diese Mengen stehen in <code>data/bestand.yaml</code> im Repo und
+        werden nicht gebucht. Sie gelten, solange der gebuchte Vorrat zu
+        derselben Zutat nichts sagt.
+      </span>
+    </div>
+  </section>
+{% endif %}
+
+<p>
+  <a class="knopf" href="{{ url_for("start") }}">Zum Monatsplan</a>
+  <a class="knopf" href="{{ url_for("grundeinkauf") }}">Speicher verwalten</a>
+  {% if posten %}
+    <form method="post" style="display: inline;" action="{{ url_for("vorrat_leeren") }}">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <button class="knopf" type="submit"
+              title="Alles auf null, die verrechneten Wochen bleiben">
+        Inventur: alles auf null
+      </button>
+    </form>
+  {% endif %}
+</p>
+{% endblock %}
+
+{% block fuss %}
+  Der Vorrat liegt im Volume und übersteht jeden Rollout.
+{% endblock %}
