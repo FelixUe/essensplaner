@@ -84,9 +84,17 @@ diesem Rauchtest noch scheitern, wenn eine Datei nicht ins Image kommt.
   Präfix wie `feat:` oder `fix:`, sie sagen schlicht, was die Änderung tut.
 - **Laufzeitdaten gehören nicht ins Repo.** `plans/*.json`, die
   Katalogänderungen aus `katalog.py` (eigene Rezepte, gestrichene Gerichte)
-  und der Einkaufsstand (`grundeinkauf.json`, `einkauf-abwahl.json`,
-  `einkauf-extra.json`) liegen im Volume. Rezept im Repo ändern = Commit;
+  der Einkaufsstand (`grundeinkauf.json`, `einkauf-abwahl.json`,
+  `einkauf-extra.json`) und der gebuchte Vorrat (`vorrat.json`) liegen im
+  Volume. Rezept im Repo ändern = Commit;
   Gericht streichen = Volume.
+- **Der Vorrat wird beim Einkaufs-Sync gebucht, nicht beim Rechnen.**
+  `vorrat.py` verrechnet je abgelaufene Woche gekauft (abgehakt in Mealie)
+  minus verbraucht (aus dem Plan, nicht vom Zettel). Deshalb darf das
+  Erzeugen einer Liste nichts schreiben: `mealie-einkauf` ist die einzige
+  Stelle, die bucht, und jede Woche genau einmal (`gebucht` in der Datei).
+  Ohne Plan zur Woche wird gar nicht gebucht – eine halbe Rechnung führt den
+  Schrank zu voll und streicht den nächsten Einkauf.
 - **Der Grundeinkauf bleibt eine Zeilenliste.** Die Oberfläche verwaltet ihn
   postenweise, gespeichert werden aber weiter Zeilen mit `Abteilung:` als
   Überschrift — Mail, Zettel und das Textfeld lesen dasselbe Format. Deshalb

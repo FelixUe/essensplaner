@@ -100,6 +100,23 @@ class ShoppingItem:
             return zeile
         return f"{self.menge_text} {self.name}"
 
+    @property
+    def kurz(self) -> str:
+        """Nur Menge und Zutat: '200 g Sour Cream'.
+
+        Für Einkaufs-Apps. Wofür die Zutat gebraucht wird und wie viel das
+        Rezept davon braucht, steht dort maschinenlesbar daneben – in die
+        Zeile, die man im Laden liest, gehört es nicht. Auf dem Zettel der
+        Oberfläche steht es weiter dran, siehe :attr:`anzeige`.
+        """
+        if self.pack_text == VORRAT_PRUEFEN:
+            return f"{self.name} – {VORRAT_PRUEFEN}"
+        menge = self.pack_text or self.menge_text
+        # Eine einzelne Packung braucht kein "1 ×" davor.
+        if menge.startswith("1 × "):
+            menge = menge[4:]
+        return f"{menge} {self.name}"
+
     def to_dict(self) -> dict:
         return {
             "slug": self.slug,
@@ -359,6 +376,22 @@ def wochen_pantry_liste(
     )
 
 
+def pantry_bedarf(
+    woche: WeekPlan,
+    rezepte: dict[str, Recipe],
+    zutaten: dict[str, Ingredient],
+    config: Config,
+) -> dict[str, tuple[float, str]]:
+    """Was eine Woche an haltbaren Zutaten verbraucht – brutto.
+
+    Ohne Vorrat, ohne Rundung auf Packungen: die Einkaufsliste sagt, was zu
+    kaufen ist, diese Zahl, was aus dem Schrank verschwindet. Grundlage der
+    Vorratsbuchung in :mod:`essensplaner.vorrat`.
+    """
+    posten = _sammle(woche.meals, rezepte, zutaten, config, art="pantry")
+    return {slug: (p.menge, basis) for (slug, basis), p in posten.items() if p.menge > 0}
+
+
 # ---------------------------------------------------------- Grundeinkauf
 
 #: Lieber zu eng als zu weit: die Liste soll ein Zettel bleiben, den man im
@@ -524,27 +557,78 @@ def _ohne_menge(zeile: str) -> str:
     return text.casefold()
 
 
-def grundeinkauf_doppelt(zeilen: list[str], *listen: ShoppingList) -> set[str]:
-    """Zeilen des Grundeinkaufs, die schon auf einer gerechneten Liste stehen.
+def _ohne_klammer(name: str) -> str:
+    """'Gehackte Tomaten (Dose, 400 g)' wird zu 'gehackte tomaten'.
+
+    Der Klammerzusatz im Zutatennamen sagt, in welcher Form die Zutat im
+    Regal steht. Für den Abgleich mit dem Grundeinkauf stört er: dort steht
+    "Gehackte Tomaten (Dose)", und gemeint ist dasselbe.
+    """
+    text = name.strip()
+    if text.endswith(")") and "(" in text:
+        text = text[: text.rindex("(")].strip()
+    return text.casefold()
+
+
+def _varianten(zeile: str) -> list[str]:
+    """Die Posten einer Grundeinkauf-Zeile.
+
+    "Kidneybohnen oder Kichererbsen" ist eine Zeile mit zwei Posten. Steht
+    einer davon schon als Rezeptmenge auf dem Zettel, ist die Zeile gedeckt.
+    """
+    teile = [t.strip() for t in _ohne_menge(zeile).split(" oder ")]
+    return [t for t in teile if t]
+
+
+def hat_eigene_menge(zeile: str) -> bool:
+    """Nennt die Zeile selbst eine Menge? 'Milch (2 l)' ja, 'Salz' nein.
+
+    Der Unterschied entscheidet, ob eine gerechnete Packung die Zeile
+    ersetzen darf: zwei Liter Milch fürs Wochenende kann sie nicht ersetzen,
+    eine Dose Salz den Haushaltsposten "Salz" schon.
+    """
+    text = zeile.strip()
+    if not (text.endswith(")") and "(" in text):
+        return False
+    return any(z.isdigit() for z in text[text.rindex("(") :])
+
+
+def grundeinkauf_treffer(zeilen: list[str], *listen: ShoppingList) -> dict[str, list[str]]:
+    """Zu jeder Grundeinkauf-Zeile die Zutaten, die sie schon abdecken.
 
     Sonst steht Milch zweimal auf demselben Zettel: einmal für ein Rezept
-    ausgerechnet, einmal als Grundeinkauf. Der Hinweis sagt das nur – er
-    streicht nichts, denn die Rezeptmenge deckt selten den Hausgebrauch.
+    ausgerechnet, einmal als Grundeinkauf.
 
     Verglichen wird streng: die ganze Zeile ohne Mengenklammer gegen den
-    Zutatennamen oder dessen erstes Wort. Eine lockerere Suche hält sonst
-    "Milch" für einen Treffer in "Kokosmilch".
+    Zutatennamen – auch ohne Klammerzusatz –, dessen erstes Wort oder den
+    Kurznamen. Der Kurzname fängt den Haushaltsnamen: im Schrank steht
+    "Reis", in den Stammdaten "Basmatireis" unter ``reis``. Eine lockerere
+    Suche hält sonst "Milch" für einen Treffer in "Kokosmilch".
     """
-    namen = {i.name.casefold() for sl in listen for i in sl.items}
-    ersten = {_erstes_wort(i.name) for sl in listen for i in sl.items}
-    treffer: set[str] = set()
+    namen: dict[str, list[str]] = defaultdict(list)
+    for sl in listen:
+        for item in sl.items:
+            for schluessel in (
+                item.name.casefold(),
+                _ohne_klammer(item.name),
+                _erstes_wort(item.name),
+                item.slug.replace("_", " ").casefold(),
+            ):
+                if schluessel:
+                    namen[schluessel].append(item.name)
+    treffer: dict[str, list[str]] = {}
     for zeile in zeilen:
         if zeile.endswith(":"):
             continue
-        schluessel = _ohne_menge(zeile)
-        if schluessel in namen or schluessel in ersten:
-            treffer.add(zeile)
+        gefunden = {n for teil in _varianten(zeile) for n in namen.get(teil, [])}
+        if gefunden:
+            treffer[zeile] = sorted(gefunden)
     return treffer
+
+
+def grundeinkauf_doppelt(zeilen: list[str], *listen: ShoppingList) -> set[str]:
+    """Nur die Zeilen aus :func:`grundeinkauf_treffer`, ohne die Zutaten."""
+    return set(grundeinkauf_treffer(zeilen, *listen))
 
 
 # ------------------------------------------------------------ Ein Zettel
@@ -595,6 +679,8 @@ class ZettelPosten:
     gerichte: list[str] = field(default_factory=list)
     hinweis: str = ""
     abgewaehlt: bool = False
+    #: Dieselbe Zeile ohne Gerichte und Hinweise, für Einkaufs-Apps.
+    kurz: str = ""
 
     @property
     def anker(self) -> str:
@@ -637,17 +723,27 @@ def zettel_posten(
 ) -> list[tuple[str, list[ZettelPosten]]]:
     """Alle drei Quellen zu einem Zettel in Ladenreihenfolge zusammenführen.
 
-    Dopplungen werden nicht entfernt, nur angeschrieben: die Rezeptmenge
-    deckt selten den Hausgebrauch, zwei Liter Milch fürs Wochenende sind
-    neben 200 ml für eine Soße kein Fehler.
+    Was der Grundeinkauf nur beim Namen nennt ("Salz"), fällt weg, sobald
+    dieselbe Zutat gerechnet auf dem Zettel steht: die Packung aus dem
+    Rezept deckt den Haushaltsposten mit ab, und das steht an ihr dran.
+    Eine Zeile mit eigener Menge ("Milch (2 l)") bleibt dagegen stehen –
+    zwei Liter fürs Wochenende sind neben 200 ml für eine Soße kein Fehler,
+    da sagt der Hinweis nur, dass beides gemeint ist.
     """
     gewaehlt = abgewaehlt or set()
-    doppelt = grundeinkauf_doppelt(grund_zeilen, frisch, vorrat)
+    treffer = grundeinkauf_treffer(grund_zeilen, frisch, vorrat)
+    gedeckt = {z for z in treffer if not hat_eigene_menge(z)}
+    auch_grund = {name for z in gedeckt for name in treffer[z]}
 
     gruppen: dict[str, list[ZettelPosten]] = defaultdict(list)
     for liste, quelle in ((frisch, "frisch"), (vorrat, "vorrat")):
         for item in liste.items:
             key = f"{quelle}:{item.slug}"
+            hinweise = []
+            if item.optional:
+                hinweise.append("optional")
+            if item.name in auch_grund:
+                hinweise.append("deckt den Grundeinkauf mit")
             gruppen[item.abteilung].append(
                 ZettelPosten(
                     key=key,
@@ -655,14 +751,17 @@ def zettel_posten(
                     abteilung=item.abteilung,
                     quelle=quelle,
                     gerichte=list(item.gerichte),
-                    hinweis="optional" if item.optional else "",
+                    hinweis=" · ".join(hinweise),
                     abgewaehlt=key in gewaehlt,
+                    kurz=item.kurz,
                 )
             )
 
     for titel, zeilen in grundeinkauf_gruppen(grund_zeilen):
         abteilung = _zettel_abteilung(titel)
         for zeile in zeilen:
+            if zeile in gedeckt:
+                continue
             key = f"grund:{zeile}"
             gruppen[abteilung].append(
                 ZettelPosten(
@@ -670,8 +769,9 @@ def zettel_posten(
                     text=zeile,
                     abteilung=abteilung,
                     quelle="grund",
-                    hinweis="steht schon als Rezeptmenge drauf" if zeile in doppelt else "",
+                    hinweis="steht auch als Rezeptmenge drauf" if zeile in treffer else "",
                     abgewaehlt=key in gewaehlt,
+                    kurz=zeile,
                 )
             )
 
@@ -686,6 +786,7 @@ def zettel_posten(
                 quelle="extra",
                 hinweis="nur diese Woche",
                 abgewaehlt=key in gewaehlt,
+                kurz=eintrag["text"],
             )
         )
 

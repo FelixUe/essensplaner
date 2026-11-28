@@ -6,11 +6,13 @@ und Einträge nur für diese Woche – in die Mealie-Liste „Wocheneinkauf“. 
 in der Oberfläche abgewählt ist, fehlt. Abgehakt wird dann in Mealie.
 
 Jede Zeile ist eine Notiz ohne Mealie-Lebensmittel und mit Menge 0: dann
-zeigt Mealie genau den Text des Zettels („2 Dosen Kidneybohnen (Bedarf
-480 g)“), statt eine eigene Menge davorzusetzen. Die Abteilung wird zum
-Label, damit die Liste in Ladenreihenfolge gruppiert. Was ein anderes
-Programm braucht (Kurzname, Menge, Gerichte), steht maschinenlesbar in
-``extras`` – das ist der Vertrag mit dem Angebotsscanner.
+zeigt Mealie genau den Text des Zettels, statt eine eigene Menge
+davorzusetzen. Und der Text bleibt kurz – „2 Dosen Kidneybohnen“, nicht
+„2 Dosen Kidneybohnen (Bedarf 480 g) · für Chili sin carne“. Im Laden liest
+man die Zeile, nicht die Begründung. Wofür die Zutat gebraucht wird, steht
+maschinenlesbar daneben: Kurzname, Menge und Gerichte in ``extras`` – das
+ist der Vertrag mit dem Angebotsscanner. Die Abteilung wird zum Label, damit
+die Liste in Ladenreihenfolge gruppiert.
 
 Regeln, damit der Sync beliebig oft laufen darf:
 
@@ -74,6 +76,12 @@ class EinkaufBericht:
     #: Abgehakt und deshalb nicht angefasst.
     abgehakt: list[str] = field(default_factory=list)
     unveraendert: int = 0
+    #: Freitage der Wochen, deren Einträge jetzt von der Liste verschwinden.
+    #: Dieser Einkauf ist vorbei und kann verrechnet werden.
+    abgelaufen: set[str] = field(default_factory=set)
+    #: ``extras`` der abgehakten Einträge abgelaufener Wochen: das kam ins
+    #: Haus. Mehr als die Liste weiß der Vorrat nicht.
+    gekauft: list[dict[str, str]] = field(default_factory=list)
 
 
 def _zahl(wert: float) -> str:
@@ -98,12 +106,8 @@ def eintraege(
         for p in posten:
             if p.abgewaehlt:
                 continue
-            teile = [p.text]
-            if p.gerichte:
-                teile.append("für " + ", ".join(sorted(p.gerichte)))
-            if p.hinweis and p.quelle != "extra":
-                teile.append(p.hinweis)
-            note = " · ".join(teile)
+            # Nur Menge und Zutat. Alles andere steht in ``extras``.
+            note = p.kurz or p.text
 
             extras = {
                 KEY: p.key,
@@ -185,7 +189,16 @@ class EinkaufSync:
             key = extras.get(KEY)
             if not key:
                 continue  # von Hand oder vom Angebotsscanner
-            if extras.get(WOCHE) != woche.isoformat() or key in eigene:
+            alte_woche = extras.get(WOCHE)
+            if alte_woche != woche.isoformat():
+                # Einkauf vorbei: der Eintrag geht, seine Zahlen bleiben für
+                # die Vorratsbuchung im Bericht.
+                loeschen.append(item)
+                if alte_woche:
+                    bericht.abgelaufen.add(alte_woche)
+                    if item.get("checked"):
+                        bericht.gekauft.append({k: v for k, v in extras.items() if k.startswith(X)})
+            elif key in eigene:
                 loeschen.append(item)
             else:
                 eigene[key] = item

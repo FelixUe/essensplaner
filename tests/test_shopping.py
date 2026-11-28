@@ -641,3 +641,168 @@ def test_extra_steht_mit_auf_dem_zettel(config):
     assert posten is not None
     assert posten.quelle == "extra"
     assert posten.hinweis == "nur diese Woche"
+
+
+# ------------------------------------------------- Kurze Zeile fuer Apps
+
+
+def test_kurz_laesst_bedarf_und_gerichte_weg():
+    """In Einkaufs-Apps steht die Zeile, die man im Laden liest."""
+    item = shopping.ShoppingItem(
+        slug="kidneybohnen_dose",
+        name="Kidneybohnen (Dose, 400 g)",
+        abteilung="Konserven",
+        menge=800,
+        einheit="g",
+        packungen=2,
+        pack_text="2 Dosen",
+        bedarf=480,
+        bedarf_einheit="g",
+        gerichte=["Chili sin carne"],
+    )
+    assert item.kurz == "2 Dosen Kidneybohnen (Dose, 400 g)"
+    assert "Bedarf" in item.anzeige
+    assert "Bedarf" not in item.kurz
+
+
+def test_kurz_spart_das_eine_mal_bei_einer_packung():
+    item = shopping.ShoppingItem(
+        slug="sour_cream",
+        name="Sour Cream",
+        abteilung="Kühlregal",
+        menge=200,
+        einheit="g",
+        pack_text="1 × 200 g",
+        bedarf=150,
+        bedarf_einheit="g",
+    )
+    assert item.kurz == "200 g Sour Cream"
+
+
+def test_kurz_ohne_packung_nennt_die_menge():
+    item = shopping.ShoppingItem(
+        slug="petersilie", name="Petersilie", abteilung="Obst & Gemüse", menge=1, einheit="Bund"
+    )
+    assert item.kurz == "1 Bund Petersilie"
+
+
+def test_kurz_sagt_auch_vorrat_pruefen():
+    item = shopping.ShoppingItem(
+        slug="muskat",
+        name="Muskatnuss",
+        abteilung="Gewürze",
+        menge=1,
+        einheit="Stk",
+        pack_text=shopping.VORRAT_PRUEFEN,
+    )
+    assert shopping.VORRAT_PRUEFEN in item.kurz
+
+
+# --------------------------------------------- Dopplungen zusammenfuehren
+
+
+def _liste(*namen: str) -> shopping.ShoppingList:
+    return shopping.ShoppingList(
+        titel="Test",
+        art="pantry",
+        items=[
+            shopping.ShoppingItem(
+                slug=name.casefold().replace(" ", "_"),
+                name=name,
+                abteilung="Trockenware",
+                menge=500,
+                einheit="g",
+                pack_text="1 × 500 g",
+            )
+            for name in namen
+        ],
+    )
+
+
+def test_zeile_ohne_eigene_menge_faellt_vom_zettel():
+    """'Salz' sagt neben '1 × 500 g Salz' nichts Neues."""
+    leer = shopping.ShoppingList(titel="", art="fresh")
+    gruppen = shopping.zettel_posten(leer, _liste("Salz"), ["Salz"])
+    assert _posten(gruppen, "grund:Salz") is None
+    gerechnet = _posten(gruppen, "vorrat:salz")
+    assert gerechnet is not None
+    assert gerechnet.hinweis == "deckt den Grundeinkauf mit"
+
+
+def test_zeile_mit_eigener_menge_bleibt_stehen():
+    """Zwei Liter Milch fürs Wochenende ersetzt keine Rezeptmenge."""
+    leer = shopping.ShoppingList(titel="", art="fresh")
+    gruppen = shopping.zettel_posten(leer, _liste("Milch"), ["Milch (2 l)"])
+    posten = _posten(gruppen, "grund:Milch (2 l)")
+    assert posten is not None
+    assert posten.hinweis == "steht auch als Rezeptmenge drauf"
+
+
+def test_klammerzusatz_im_zutatennamen_stoert_nicht():
+    """'Gehackte Tomaten (Dose)' ist dieselbe Dose wie im Rezept."""
+    treffer = shopping.grundeinkauf_treffer(
+        ["Gehackte Tomaten (Dose)"], _liste("Gehackte Tomaten (Dose, 400 g)")
+    )
+    assert treffer == {"Gehackte Tomaten (Dose)": ["Gehackte Tomaten (Dose, 400 g)"]}
+
+
+def test_der_kurzname_faengt_den_haushaltsnamen():
+    """Im Schrank steht "Reis", in den Stammdaten "Basmatireis"."""
+    liste = shopping.ShoppingList(
+        titel="Test",
+        art="pantry",
+        items=[
+            shopping.ShoppingItem(
+                slug="reis",
+                name="Basmatireis",
+                abteilung="Trockenware",
+                menge=1000,
+                einheit="g",
+                pack_text="1 kg",
+            )
+        ],
+    )
+    assert shopping.grundeinkauf_treffer(["Reis"], liste) == {"Reis": ["Basmatireis"]}
+    # Und nicht umgekehrt: Kokosmilch ist keine Milch.
+    assert shopping.grundeinkauf_treffer(["Milch"], _liste("Kokosmilch")) == {}
+
+
+def test_oder_zeile_ist_gedeckt_wenn_eine_haelfte_drauf_steht():
+    treffer = shopping.grundeinkauf_treffer(
+        ["Kidneybohnen oder Kichererbsen"], _liste("Kidneybohnen")
+    )
+    assert treffer == {"Kidneybohnen oder Kichererbsen": ["Kidneybohnen"]}
+
+
+def test_mengenklammer_ohne_zahl_ist_keine_eigene_menge():
+    assert shopping.hat_eigene_menge("Milch (2 l)") is True
+    assert shopping.hat_eigene_menge("Eier (10 Stück)") is True
+    assert shopping.hat_eigene_menge("Gehackte Tomaten (Dose)") is False
+    assert shopping.hat_eigene_menge("Salz") is False
+
+
+# ------------------------------------------------------- Vorratsbedarf
+
+
+def test_pantry_bedarf_ist_brutto(plan, rezepte, zutaten, config):
+    """Was aus dem Schrank verschwindet, nicht was zu kaufen ist."""
+    woche = plan.weeks[0]
+    bedarf = shopping.pantry_bedarf(woche, rezepte, zutaten, config)
+    liste = shopping.wochen_pantry_liste(woche, rezepte, zutaten, config)
+    assert bedarf, "die Woche braucht Vorratszutaten, sonst prüft der Test nichts"
+    for item in liste.items:
+        if item.slug in bedarf:
+            # Die Liste rundet auf Packungen auf, der Bedarf tut das nicht.
+            assert bedarf[item.slug][0] <= item.menge + 1e-9
+
+
+def test_pantry_bedarf_ignoriert_den_vorrat(plan, rezepte, zutaten, config):
+    """Der Bedarf ist die Rechnung, der Vorrat kommt erst danach."""
+    woche = plan.weeks[0]
+    bedarf = shopping.pantry_bedarf(woche, rezepte, zutaten, config)
+    slug, (menge, einheit) = sorted(bedarf.items())[0]
+    gedeckt = shopping.wochen_pantry_liste(
+        woche, rezepte, zutaten, config, bestand={slug: (menge * 10, einheit)}
+    )
+    assert slug not in {i.slug for i in gedeckt.items}
+    assert shopping.pantry_bedarf(woche, rezepte, zutaten, config)[slug][0] == menge

@@ -154,7 +154,9 @@ def test_eintraege_tragen_text_und_maschinenlesbare_extras(soll):
         "grund:Butter",
     }
     feta = nach_key["frisch:feta"]
-    assert feta.note == "200 g Feta · für Ofengemüse, Shakshuka"
+    # Nur Menge und Zutat: wofuer, steht in den extras.
+    assert feta.note == "200 g Feta"
+    assert feta.extras["essensplaner_gerichte"] == "Ofengemüse + Shakshuka"
     assert feta.abteilung == "Käse"
     assert feta.extras[KEY] == "frisch:feta"
     assert feta.extras[WOCHE] == "2026-12-04"
@@ -238,7 +240,7 @@ def test_angebotsnotiz_ueberlebt_eine_aenderung(frisch, vorrat, soll):
 
     assert bericht.aktualisiert == ["frisch:tomate"]
     neu = mealie.items[tomate["id"]]
-    assert neu["note"] == "1 kg Tomaten · für Shakshuka · 🏷 EDEKA 1,99 € bis Sa 5.12."
+    assert neu["note"] == "1 kg Tomaten · 🏷 EDEKA 1,99 € bis Sa 5.12."
     assert neu["extras"]["angebotsscanner_angebot"] == "marktguru:1"
     assert neu["extras"]["essensplaner_menge"] == "1000"
 

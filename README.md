@@ -154,7 +154,8 @@ ausgeschlossene Zutaten, Protein in MO/MI, Haltbarkeit. Was durchfällt, wird
 gar nicht erst gespeichert.
 
 Beides landet im Volume neben den Plänen (`rezepte/*.yaml` und
-`gestrichen.json`, dazu `merkliste.json` und `grundeinkauf.json`) und
+`gestrichen.json`, dazu `merkliste.json`, `grundeinkauf.json` und
+`vorrat.json`) und
 überlebt damit jeden Rollout. Die 52 Rezepte aus dem
 Repo liegen schreibgeschützt im Image – für sie ist Streichen der einzige
 Weg, und Änderungen an ihnen gehören weiter in git.
@@ -263,6 +264,32 @@ das vergisst, bekommt ihn trotzdem: Der Scheduler überträgt ihn spätestens
 **donnerstags um 18:00** (`mealie.einkauf_tag`/`einkauf_uhrzeit` in
 `config.yaml`, leerer Tag schaltet den Rückfall ab), sobald `MEALIE_URL` und
 `MEALIE_TOKEN` gesetzt sind.
+
+Auf der Liste steht nur, was man im Laden braucht: **Menge und Zutat**, also
+`2 Dosen Kidneybohnen`. Wofür die Zutat gebraucht wird, wie viel das Rezept
+davon braucht und aus welcher Woche der Posten ist, steht maschinenlesbar in
+den `extras` des Eintrags – dort liest es der Angebotsscanner, im Laden liest
+es niemand. Dasselbe gilt für Dopplungen: ein Grundeinkauf-Posten, der nur
+den Namen nennt (`Salz`), fällt weg, sobald dieselbe Zutat gerechnet auf dem
+Zettel steht. Nur eine Zeile mit eigener Menge (`Milch (2 l)`) bleibt daneben
+stehen – zwei Liter fürs Wochenende ersetzen 200 ml für eine Soße nicht.
+
+### Vorrat: was übrig bleibt, zählt mit
+
+Ein Rezept braucht 10 g Paprikapulver, im Regal steht die 50-g-Dose. Damit
+sie nicht jede Woche wieder auf dem Zettel steht, verrechnet der Planer jede
+abgelaufene Einkaufswoche:
+
+- **gekauft** ist, was in Mealie abgehakt war – die ganze Packung,
+- **verbraucht** ist, was die Rezepte der Woche davon gebraucht haben.
+
+Der Rest steht in `vorrat.json` im Volume und wird von den nächsten Listen
+abgezogen; deckt er den Bedarf, fehlt die Zutat auf dem Zettel. Gebucht wird
+beim nächsten `mealie-einkauf`, wenn die alten Einträge von der Liste gehen,
+und jede Woche genau einmal. Nur haltbare Zutaten – ein halbes Kilo Tomaten
+liegt nächste Woche nicht mehr im Kühlschrank. Was von Hand in
+`data/bestand.yaml` steht, gilt weiter; nennen beide dieselbe Zutat, gewinnt
+die gebuchte Zahl.
 
 ### Monatsplan in Mealies Speiseplan
 
@@ -431,9 +458,11 @@ src/essensplaner/
   editing.py             ein Gericht im fertigen Plan tauschen
   katalog.py             eigene Rezepte und gestrichene Gerichte
   shopping.py            Frischeliste und Vorratsliste
+  vorrat.py              gekauft minus verbraucht: was im Schrank bleibt
   units.py               Einheiten zusammenfassen und ausgeben
   mealie.py              Rezepte nach Mealie übertragen (mealie-sync)
   mealie_einkauf.py      Einkaufszettel in die Mealie-Liste (mealie-einkauf)
+  mealie_speiseplan.py   Monatsplan in Mealies Speiseplan (mealie-plan)
   wochenablauf.py        Vorschlag per ntfy, Zettel fertig, Scanner anstoßen
   mail.py                Mails rendern und verschicken
   templates/             HTML- und Text-Vorlagen
@@ -542,9 +571,9 @@ Aus der Spec noch offen:
 
 - Bewertung per Link in der Mail (👍/👎), die auf die Gewichtung wirkt.
 - Tausch-Link „Gericht ersetzen“ für einzelne Slots.
-- Vorratsbestand pflegen. Die Rechenseite steht schon: eine
-  `data/bestand.yaml` mit `slug: { qty, unit }` wird beim Erzeugen der
-  Vorratsliste abgezogen – es fehlt nur eine bequeme Pflege.
+- Vorrat in der Oberfläche zeigen und korrigieren. Gebucht wird er schon
+  (siehe „Vorrat“), aber nachsehen und geradeziehen lässt er sich nur in
+  `vorrat.json` und `data/bestand.yaml`.
 - Export in eine Einkaufs-App wie Bring!.
 - Rezeptvorschläge über die Claude API. Vorgesehen ist eine
   Review-Warteschlange unter `data/recipes/_pending/`; Vorschläge werden erst

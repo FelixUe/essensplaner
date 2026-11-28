@@ -704,8 +704,8 @@ def test_einkaufszettel_nennt_den_vorschlag_als_solchen(angemeldet):
     assert "Vorschlag" in angemeldet.get(_einkaufspfad(angemeldet)).get_data(as_text=True)
 
 
-def test_doppeltes_im_grundeinkauf_wird_angemerkt(angemeldet, plan, rezepte, zutaten, config):
-    """Was schon ausgerechnet oben steht, bekommt einen Hinweis."""
+def test_doppeltes_im_grundeinkauf_steht_nur_einmal(angemeldet, plan, rezepte, zutaten, config):
+    """Eine Zeile ohne eigene Menge fällt weg, die Packung sagt es weiter."""
     woche = plan.weeks[0]
     frisch = shopping.frischeliste(woche, rezepte, zutaten, config)
     schon_da = frisch.items[0].name
@@ -717,7 +717,9 @@ def test_doppeltes_im_grundeinkauf_wird_angemerkt(angemeldet, plan, rezepte, zut
     )
     text = angemeldet.get(f"/monat/{MONAT}/woche/{woche.start}/einkauf").get_data(as_text=True)
     assert "Klopapier" in text
-    assert "steht schon als Rezeptmenge drauf" in text
+    assert "deckt den Grundeinkauf mit" in text
+    # Der Posten steht genau einmal auf dem Zettel: als gerechnete Menge.
+    assert text.count(f">{schon_da}<") == 0
 
 
 # ----------------------------------------------------- Ziehen und Ablegen

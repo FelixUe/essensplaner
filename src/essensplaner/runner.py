@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-from . import data, kalender, katalog, mail, rules, shopping
+from . import data, kalender, katalog, mail, rules, shopping, vorrat
 from .config import Config
 from .models import Ingredient, MonthPlan, Recipe
 from .planner import Planner, PlanungsFehler
@@ -81,7 +81,10 @@ class Kontext:
                 raise RunnerFehler(
                     f"Stammdaten verletzen {len(fehler)} harte Regel(n):\n{meldungen}"
                 )
+        # Von Hand gepflegte Vorräte und gebuchte Reste aus dem Einkauf:
+        # wo beide dieselbe Zutat nennen, gilt die gebuchte Zahl.
         bestand = shopping.lade_bestand(config.data_dir / "bestand.yaml")
+        bestand |= vorrat.lade(config).stand
         return cls(
             config=config,
             zutaten=zutaten,
@@ -283,7 +286,75 @@ def einkauf_nach_mealie(
             raise RunnerFehler("MEALIE_URL und MEALIE_TOKEN müssen gesetzt sein.")
         transport = HttpTransport(config.mealie_url, config.mealie_token)
     sync = EinkaufSync(transport, liste=config.mealie_einkaufsliste, dry_run=dry_run)
-    return sync.synchronisiere(woche.start, soll)
+    bericht = sync.synchronisiere(woche.start, soll)
+    if not dry_run:
+        vorrat_buchen(ctx, bericht)
+    return bericht
+
+
+def _pantry_bedarf(ctx: Kontext, woche_iso: str) -> dict[str, tuple[float, str]] | None:
+    """Was die Woche ab ``woche_iso`` an haltbaren Zutaten verbraucht hat.
+
+    ``None``, wenn es den Plan dazu nicht mehr gibt: dann ist nur die Hälfte
+    der Rechnung bekannt, und die halbe Rechnung wäre schlimmer als keine –
+    sie würde den Schrank zu voll führen und den nächsten Einkauf streichen.
+    """
+    try:
+        tag = date.fromisoformat(woche_iso)
+    except ValueError:
+        return None
+    monat = kalender.monat_der_woche(tag)
+    if not data.plan_vorhanden(ctx.config.plans_dir, monat):
+        return None
+    woche = data.load_plan(ctx.config.plans_dir, monat).woche_ab(tag)
+    if woche is None:
+        return None
+    return shopping.pantry_bedarf(woche, ctx.rezepte, ctx.zutaten, ctx.config)
+
+
+def vorrat_buchen(ctx: Kontext, bericht) -> list[str]:
+    """Abgelaufene Einkaufswochen verrechnen und den Bestand schreiben.
+
+    Gekauft wurde, was abgehakt war – die ganze Packung. Verbraucht wurde,
+    was die Rezepte der Woche brauchten. Der Rest bleibt als Vorrat stehen
+    und zieht die nächsten Listen herunter. Nur haltbare Zutaten: bei
+    Frischware wäre die Rechnung falsch.
+    """
+    if not bericht.abgelaufen:
+        return []
+
+    gekauft: dict[str, dict[str, tuple[float, str]]] = {}
+    for extras in bericht.gekauft:
+        slug = extras.get("essensplaner_slug", "")
+        woche_iso = extras.get("essensplaner_woche", "")
+        zutat = ctx.zutaten.get(slug)
+        if not slug or not woche_iso or zutat is None or not zutat.is_pantry:
+            continue
+        try:
+            menge = float(extras.get("essensplaner_menge", ""))
+        except ValueError:
+            continue
+        einheit = extras.get("essensplaner_einheit", "")
+        if menge > 0 and einheit:
+            gekauft.setdefault(woche_iso, {})[slug] = (menge, einheit)
+
+    bestand = vorrat.lade(ctx.config)
+    gebucht: list[str] = []
+    for woche_iso in sorted(bericht.abgelaufen):
+        verbraucht = _pantry_bedarf(ctx, woche_iso)
+        if verbraucht is None:
+            log.info("Vorrat: zur Woche ab %s gibt es keinen Plan mehr, nicht gebucht", woche_iso)
+            continue
+        if vorrat.buche(bestand, woche_iso, verbraucht, gekauft.get(woche_iso, {})):
+            gebucht.append(woche_iso)
+    if gebucht:
+        vorrat.speichere(ctx.config, bestand)
+        log.info(
+            "Vorrat gebucht für %s, im Schrank bleiben %d Zutaten",
+            ", ".join(gebucht),
+            len(bestand.stand),
+        )
+    return gebucht
 
 
 def plan_nach_mealie(
