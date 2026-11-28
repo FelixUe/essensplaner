@@ -76,12 +76,9 @@ class EinkaufBericht:
     #: Abgehakt und deshalb nicht angefasst.
     abgehakt: list[str] = field(default_factory=list)
     unveraendert: int = 0
-    #: Freitage der Wochen, deren Einträge jetzt von der Liste verschwinden.
-    #: Dieser Einkauf ist vorbei und kann verrechnet werden.
+    #: Freitage der Wochen, deren Einträge von der Liste verschwunden sind.
+    #: Verrechnet werden sie vorher, siehe :meth:`EinkaufSync.abgelaufenes`.
     abgelaufen: set[str] = field(default_factory=set)
-    #: ``extras`` der abgehakten Einträge abgelaufener Wochen: das kam ins
-    #: Haus. Mehr als die Liste weiß der Vorrat nicht.
-    gekauft: list[dict[str, str]] = field(default_factory=list)
 
 
 def _zahl(wert: float) -> str:
@@ -175,6 +172,26 @@ class EinkaufSync:
     def _label_id(self, abteilung: str) -> str | None:
         return self._mealie.label(abteilung).get("id")
 
+    def abgelaufenes(self, woche: date) -> tuple[set[str], list[dict[str, str]]]:
+        """Welche Einkaufswochen von der Liste gehen und was davon im Wagen war.
+
+        Liest nur. Der Aufrufer verrechnet damit den Vorrat, **bevor** er die
+        neue Liste rechnet: was letzten Freitag gekauft wurde, steht jetzt im
+        Schrank und soll nicht gleich wieder auf dem Zettel stehen.
+        """
+        liste = self._liste()
+        abgelaufen: set[str] = set()
+        gekauft: list[dict[str, str]] = []
+        for item in (liste or {}).get("listItems") or []:
+            extras = item.get("extras") or {}
+            alte_woche = extras.get(WOCHE)
+            if not extras.get(KEY) or not alte_woche or alte_woche == woche.isoformat():
+                continue
+            abgelaufen.add(alte_woche)
+            if item.get("checked"):
+                gekauft.append({k: v for k, v in extras.items() if k.startswith(X)})
+        return abgelaufen, gekauft
+
     def synchronisiere(self, woche: date, soll: list[Eintrag]) -> EinkaufBericht:
         bericht = EinkaufBericht(liste=self.liste_name, woche=woche)
         self._mealie.lade_labels()
@@ -191,13 +208,10 @@ class EinkaufSync:
                 continue  # von Hand oder vom Angebotsscanner
             alte_woche = extras.get(WOCHE)
             if alte_woche != woche.isoformat():
-                # Einkauf vorbei: der Eintrag geht, seine Zahlen bleiben für
-                # die Vorratsbuchung im Bericht.
+                # Der Einkauf ist vorbei, der Eintrag geht.
                 loeschen.append(item)
                 if alte_woche:
                     bericht.abgelaufen.add(alte_woche)
-                    if item.get("checked"):
-                        bericht.gekauft.append({k: v for k, v in extras.items() if k.startswith(X)})
             elif key in eigene:
                 loeschen.append(item)
             else:

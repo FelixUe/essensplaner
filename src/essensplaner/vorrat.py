@@ -103,6 +103,20 @@ def speichere(config: Config, bestand: Bestand) -> Path:
     return datei
 
 
+def zusammen(config: Config) -> dict[str, tuple[float, str]]:
+    """Was im Haus ist: von Hand gepflegt und gebucht in einer Rechnung.
+
+    ``data/bestand.yaml`` ist der von Hand gepflegte Teil (Spec 5.3), die
+    gebuchten Reste kommen aus :func:`lade`. Nennen beide dieselbe Zutat,
+    gilt die gebuchte Zahl – sie ist die jüngere.
+    """
+    from . import shopping
+
+    bestand = shopping.lade_bestand(config.data_dir / "bestand.yaml")
+    bestand |= lade(config).stand
+    return bestand
+
+
 def _basis(wert: tuple[float, str] | None) -> tuple[float, str]:
     """Menge und Einheit in die Basiseinheit, oder (0, '')."""
     if wert is None:

@@ -81,10 +81,7 @@ class Kontext:
                 raise RunnerFehler(
                     f"Stammdaten verletzen {len(fehler)} harte Regel(n):\n{meldungen}"
                 )
-        # Von Hand gepflegte Vorräte und gebuchte Reste aus dem Einkauf:
-        # wo beide dieselbe Zutat nennen, gilt die gebuchte Zahl.
-        bestand = shopping.lade_bestand(config.data_dir / "bestand.yaml")
-        bestand |= vorrat.lade(config).stand
+        bestand = vorrat.zusammen(config)
         return cls(
             config=config,
             zutaten=zutaten,
@@ -269,27 +266,32 @@ def einkauf_nach_mealie(
         raise RunnerFehler(f"Im Plan {monat} gibt es keine Woche ab {freitag}.")
 
     config = ctx.config
-    frisch = shopping.frischeliste(woche, ctx.rezepte, ctx.zutaten, config, ctx.bestand)
-    vorrat = shopping.wochen_pantry_liste(woche, ctx.rezepte, ctx.zutaten, config, ctx.bestand)
-    zeilen, _ = shopping.lade_grundeinkauf(config)
-    schluessel = woche.start.isoformat()
-    soll = eintraege(
-        woche.start,
-        frisch,
-        vorrat,
-        zeilen,
-        shopping.lade_abwahl(config, schluessel),
-        shopping.lade_extra(config, schluessel),
-    )
     if transport is None:
         if not config.mealie_konfiguriert:
             raise RunnerFehler("MEALIE_URL und MEALIE_TOKEN müssen gesetzt sein.")
         transport = HttpTransport(config.mealie_url, config.mealie_token)
     sync = EinkaufSync(transport, liste=config.mealie_einkaufsliste, dry_run=dry_run)
-    bericht = sync.synchronisiere(woche.start, soll)
-    if not dry_run:
-        vorrat_buchen(ctx, bericht)
-    return bericht
+
+    # Erst verrechnen, dann rechnen: was am letzten Einkaufstag abgehakt
+    # wurde, steht jetzt im Schrank und gehört nicht gleich wieder auf den
+    # Zettel. Im Dry-Run wird nichts gebucht, dort zählt der alte Stand.
+    bestand = ctx.bestand
+    if not dry_run and vorrat_buchen(ctx, *sync.abgelaufenes(woche.start)):
+        bestand = ctx.bestand = vorrat.zusammen(config)
+
+    frisch = shopping.frischeliste(woche, ctx.rezepte, ctx.zutaten, config, bestand)
+    vorrat_liste = shopping.wochen_pantry_liste(woche, ctx.rezepte, ctx.zutaten, config, bestand)
+    zeilen, _ = shopping.lade_grundeinkauf(config)
+    schluessel = woche.start.isoformat()
+    soll = eintraege(
+        woche.start,
+        frisch,
+        vorrat_liste,
+        zeilen,
+        shopping.lade_abwahl(config, schluessel),
+        shopping.lade_extra(config, schluessel),
+    )
+    return sync.synchronisiere(woche.start, soll)
 
 
 def _pantry_bedarf(ctx: Kontext, woche_iso: str) -> dict[str, tuple[float, str]] | None:
@@ -312,19 +314,24 @@ def _pantry_bedarf(ctx: Kontext, woche_iso: str) -> dict[str, tuple[float, str]]
     return shopping.pantry_bedarf(woche, ctx.rezepte, ctx.zutaten, ctx.config)
 
 
-def vorrat_buchen(ctx: Kontext, bericht) -> list[str]:
+def vorrat_buchen(
+    ctx: Kontext, abgelaufen: set[str], eingekauft: list[dict[str, str]]
+) -> list[str]:
     """Abgelaufene Einkaufswochen verrechnen und den Bestand schreiben.
 
-    Gekauft wurde, was abgehakt war – die ganze Packung. Verbraucht wurde,
-    was die Rezepte der Woche brauchten. Der Rest bleibt als Vorrat stehen
-    und zieht die nächsten Listen herunter. Nur haltbare Zutaten: bei
-    Frischware wäre die Rechnung falsch.
+    ``abgelaufen`` sind die Freitage, deren Einkauf vorbei ist,
+    ``eingekauft`` die ``extras`` der abgehakten Einträge. Gekauft wurde die
+    ganze Packung, verbraucht, was die Rezepte der Woche brauchten. Der Rest
+    bleibt als Vorrat stehen und zieht die nächsten Listen herunter. Nur
+    haltbare Zutaten: bei Frischware wäre die Rechnung falsch.
+
+    Zurück kommen die Wochen, die diesmal gebucht wurden.
     """
-    if not bericht.abgelaufen:
+    if not abgelaufen:
         return []
 
     gekauft: dict[str, dict[str, tuple[float, str]]] = {}
-    for extras in bericht.gekauft:
+    for extras in eingekauft:
         slug = extras.get("essensplaner_slug", "")
         woche_iso = extras.get("essensplaner_woche", "")
         zutat = ctx.zutaten.get(slug)
@@ -340,7 +347,7 @@ def vorrat_buchen(ctx: Kontext, bericht) -> list[str]:
 
     bestand = vorrat.lade(ctx.config)
     gebucht: list[str] = []
-    for woche_iso in sorted(bericht.abgelaufen):
+    for woche_iso in sorted(abgelaufen):
         verbraucht = _pantry_bedarf(ctx, woche_iso)
         if verbraucht is None:
             log.info("Vorrat: zur Woche ab %s gibt es keinen Plan mehr, nicht gebucht", woche_iso)

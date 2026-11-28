@@ -288,6 +288,26 @@ def test_alte_woche_wird_abgeraeumt(soll):
     assert sorted(bericht.geloescht) == ["frisch:lauch", "vorrat:reis"]
 
 
+def test_abgelaufenes_liest_nur_abgehaktes_fremder_wochen():
+    """Was vom Zettel geht und im Wagen war – gelesen, ohne zu schreiben."""
+    mealie = FakeMealie()
+    lid = mealie.liste_anlegen("Wocheneinkauf")
+    mealie.item(
+        lid,
+        "500 g Reis",
+        checked=True,
+        **{KEY: "vorrat:reis", WOCHE: "2026-11-27", "essensplaner_slug": "reis"},
+    )
+    mealie.item(lid, "Lauch", **{KEY: "frisch:lauch", WOCHE: "2026-11-27"})
+    mealie.item(lid, "Salz", checked=True, **{KEY: "vorrat:salz", WOCHE: "2026-12-04"})
+    mealie.item(lid, "Bier", checked=True)
+
+    abgelaufen, gekauft = EinkaufSync(mealie).abgelaufenes(FREITAG)
+    assert abgelaufen == {"2026-11-27"}
+    assert [e.get("essensplaner_slug") for e in gekauft] == ["reis"]
+    assert not [a for a in mealie.aufrufe if a[0] != "GET"]
+
+
 def test_dry_run_schreibt_nichts(soll):
     mealie = FakeMealie()
     bericht = EinkaufSync(mealie, dry_run=True).synchronisiere(FREITAG, soll)
@@ -332,6 +352,51 @@ def test_dry_run_legt_keinen_plan_an(tmp_config, rezepte, zutaten):
     with pytest.raises(runner.RunnerFehler, match="keinen Plan"):
         runner.einkauf_nach_mealie(ctx, freitag=FREITAG, transport=FakeMealie(), dry_run=True)
     assert not data.plan_vorhanden(tmp_config.plans_dir, "2026-12")
+
+
+def test_gebucht_wird_vor_dem_rechnen(tmp_config, rezepte, zutaten, monkeypatch):
+    """Die Reste der letzten Woche ziehen schon diese Liste herunter.
+
+    Wird erst die Liste gerechnet und dann gebucht, wirken die Reste eine
+    Woche zu spät – genau das soll nicht passieren.
+    """
+    from essensplaner import data
+
+    ctx = Kontext(config=tmp_config, zutaten=zutaten, rezepte=rezepte, bestand={})
+    plan = ctx.planner().plan_monat("2026-12", seed=3)
+    data.save_plan(plan, tmp_config.plans_dir)
+    alte_woche = plan.weeks[0]
+    woche_iso = alte_woche.start.isoformat()
+    bedarf = runner.shopping.pantry_bedarf(alte_woche, rezepte, zutaten, tmp_config)
+    slug, (menge, einheit) = sorted(bedarf.items())[0]
+
+    mealie = FakeMealie()
+    lid = mealie.liste_anlegen("Wocheneinkauf")
+    mealie.item(
+        lid,
+        "alte Woche, abgehakt",
+        checked=True,
+        **{
+            KEY: f"vorrat:{slug}",
+            WOCHE: woche_iso,
+            "essensplaner_slug": slug,
+            "essensplaner_menge": str(menge + 100),
+            "essensplaner_einheit": einheit,
+        },
+    )
+
+    gesehen: dict[str, tuple[float, str]] = {}
+    echt = runner.shopping.wochen_pantry_liste
+
+    def merken(woche, rezepte_, zutaten_, config_, bestand=None):
+        gesehen.update(bestand or {})
+        return echt(woche, rezepte_, zutaten_, config_, bestand)
+
+    monkeypatch.setattr(runner.shopping, "wochen_pantry_liste", merken)
+    runner.einkauf_nach_mealie(ctx, freitag=plan.weeks[1].start, transport=mealie)
+
+    assert gesehen.get(slug) == (100.0, einheit)
+    assert runner.vorrat.lade(tmp_config).gebucht == [woche_iso]
 
 
 def test_runner_ohne_mealie_zugang(tmp_config, rezepte, zutaten, monkeypatch):

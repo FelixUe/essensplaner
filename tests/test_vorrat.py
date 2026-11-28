@@ -1,7 +1,8 @@
 """Der gebuchte Vorrat: gekauft minus verbraucht, Woche für Woche.
 
-Spec 5.3. Hier wird nichts an Mealie geschickt – der Bericht, aus dem
-gebucht wird, ist von Hand gebaut. Der Plan-Ordner liegt in tmp_path.
+Spec 5.3. Hier wird nichts an Mealie geschickt – was abgehakt war, ist von
+Hand gebaut. Der Plan-Ordner liegt in tmp_path. Dass der Sync in der richtigen
+Reihenfolge bucht, prüft test_mealie_einkauf.py.
 """
 
 from __future__ import annotations
@@ -11,7 +12,6 @@ import copy
 import pytest
 
 from essensplaner import data, runner, shopping, vorrat
-from essensplaner.mealie_einkauf import EinkaufBericht
 from essensplaner.runner import Kontext
 
 FREITAG = "2026-12-04"
@@ -119,11 +119,14 @@ def test_der_kontext_zieht_den_gebuchten_vorrat_mit(tmp_config):
 # -------------------------------------------------- Buchen nach dem Sync
 
 
-def _bericht(woche_iso: str, gekauft: list[dict[str, str]]) -> EinkaufBericht:
-    bericht = EinkaufBericht()
-    bericht.abgelaufen = {woche_iso}
-    bericht.gekauft = gekauft
-    return bericht
+def _extras(slug: str, woche_iso: str, menge: float, einheit: str) -> dict[str, str]:
+    """Die ``extras`` eines abgehakten Eintrags, wie Mealie sie zurückgibt."""
+    return {
+        "essensplaner_slug": slug,
+        "essensplaner_woche": woche_iso,
+        "essensplaner_menge": str(menge),
+        "essensplaner_einheit": einheit,
+    }
 
 
 def test_abgelaufene_woche_wird_aus_dem_plan_verrechnet(ctx):
@@ -136,18 +139,7 @@ def test_abgelaufene_woche_wird_aus_dem_plan_verrechnet(ctx):
     woche_iso = woche.start.isoformat()
 
     gebucht = runner.vorrat_buchen(
-        ctx,
-        _bericht(
-            woche_iso,
-            [
-                {
-                    "essensplaner_slug": slug,
-                    "essensplaner_woche": woche_iso,
-                    "essensplaner_menge": str(menge + 100),
-                    "essensplaner_einheit": einheit,
-                }
-            ],
-        ),
+        ctx, {woche_iso}, [_extras(slug, woche_iso, menge + 100, einheit)]
     )
     assert gebucht == [woche_iso]
     assert vorrat.lade(ctx.config).stand[slug] == (100.0, einheit)
@@ -159,7 +151,7 @@ def test_nicht_abgehaktes_landet_nicht_im_schrank(ctx):
     data.save_plan(plan, ctx.config.plans_dir)
     woche_iso = plan.weeks[0].start.isoformat()
 
-    assert runner.vorrat_buchen(ctx, _bericht(woche_iso, [])) == [woche_iso]
+    assert runner.vorrat_buchen(ctx, {woche_iso}, []) == [woche_iso]
     assert vorrat.lade(ctx.config).stand == {}
 
 
@@ -170,43 +162,17 @@ def test_frischware_wird_nicht_gebucht(ctx):
     woche_iso = plan.weeks[0].start.isoformat()
     frisch = next(slug for slug, z in ctx.zutaten.items() if not z.is_pantry)
 
-    runner.vorrat_buchen(
-        ctx,
-        _bericht(
-            woche_iso,
-            [
-                {
-                    "essensplaner_slug": frisch,
-                    "essensplaner_woche": woche_iso,
-                    "essensplaner_menge": "1000",
-                    "essensplaner_einheit": "g",
-                }
-            ],
-        ),
-    )
+    runner.vorrat_buchen(ctx, {woche_iso}, [_extras(frisch, woche_iso, 1000, "g")])
     assert frisch not in vorrat.lade(ctx.config).stand
 
 
 def test_ohne_plan_wird_nicht_gebucht(ctx):
     """Ohne Verbrauchszahl bleibt der Einkauf ungebucht, nicht halb gebucht."""
-    gebucht = runner.vorrat_buchen(
-        ctx,
-        _bericht(
-            "2026-12-04",
-            [
-                {
-                    "essensplaner_slug": "salz",
-                    "essensplaner_woche": "2026-12-04",
-                    "essensplaner_menge": "500",
-                    "essensplaner_einheit": "g",
-                }
-            ],
-        ),
-    )
+    gebucht = runner.vorrat_buchen(ctx, {FREITAG}, [_extras("salz", FREITAG, 500, "g")])
     assert gebucht == []
     assert not vorrat.pfad(ctx.config).exists()
 
 
 def test_ohne_abgelaufene_woche_wird_nichts_geschrieben(ctx):
-    assert runner.vorrat_buchen(ctx, EinkaufBericht()) == []
+    assert runner.vorrat_buchen(ctx, set(), []) == []
     assert not vorrat.pfad(ctx.config).exists()

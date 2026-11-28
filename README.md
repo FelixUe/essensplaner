@@ -285,8 +285,9 @@ abgelaufene Einkaufswoche:
 
 Der Rest steht in `vorrat.json` im Volume und wird von den nächsten Listen
 abgezogen; deckt er den Bedarf, fehlt die Zutat auf dem Zettel. Gebucht wird
-beim nächsten `mealie-einkauf`, wenn die alten Einträge von der Liste gehen,
-und jede Woche genau einmal. Nur haltbare Zutaten – ein halbes Kilo Tomaten
+beim nächsten `mealie-einkauf`, bevor die neue Liste gerechnet wird, und jede
+Woche genau einmal – was letzten Freitag im Wagen lag, zieht also schon diesen
+Zettel herunter. Nur haltbare Zutaten – ein halbes Kilo Tomaten
 liegt nächste Woche nicht mehr im Kühlschrank. Was von Hand in
 `data/bestand.yaml` steht, gilt weiter; nennen beide dieselbe Zutat, gewinnt
 die gebuchte Zahl.
