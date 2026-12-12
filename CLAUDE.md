@@ -104,7 +104,10 @@ diesem Rauchtest noch scheitern, wenn eine Datei nicht ins Image kommt.
   postenweise, gespeichert werden aber weiter Zeilen mit `Abteilung:` als
   Überschrift — Mail, Zettel und das Textfeld lesen dasselbe Format. Deshalb
   darf ein Posten nicht auf einen Doppelpunkt enden: er würde beim nächsten
-  Laden zur Abteilung und alles darunter verschieben.
+  Laden zur Abteilung und alles darunter verschieben. Heißt ein Posten im
+  Haushalt anders als in den Stammdaten ("Mehl" statt "Weizenmehl Type 550"),
+  gehört das Paar in `GRUNDEINKAUF_NAMEN` — sonst steht beides auf dem
+  Zettel. Nur echte Gleichsetzungen eintragen, die Suche ist mit Absicht eng.
 - **Weboberfläche lokal:** startet nur, wenn `ESSENSPLANER_WEB_PASSWORT`
   gesetzt ist. Über `http://` zusätzlich `ESSENSPLANER_WEB_UNSICHER=true`,
   sonst ist das Sitzungs-Cookie secure-only und die Anmeldung scheitert

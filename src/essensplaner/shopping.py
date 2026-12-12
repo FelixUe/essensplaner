@@ -409,7 +409,7 @@ STANDARD_GRUNDEINKAUF: tuple[str, ...] = (
     "Kühlschrank:",
     "Milch (2 l)",
     "Butter",
-    "Eier (10 Stück)",
+    "Eier",
     "Naturjoghurt",
     "Quark oder Skyr",
     "Sahne oder Schmand",
@@ -570,14 +570,34 @@ def _ohne_klammer(name: str) -> str:
     return text.casefold()
 
 
+#: Haushaltswörter des Grundeinkaufs und die Zutat, die dasselbe meint.
+#: Dieselbe Brücke wie GRUNDEINKAUF_ABTEILUNG bei den Abteilungen, nur für
+#: die Posten: im Schrank steht "Mehl", in den Stammdaten "Weizenmehl Type
+#: 550". Ohne sie steht beides auf demselben Zettel. Nur Wörter eintragen,
+#: die wirklich dieselbe Packung meinen – eine lockerere Suche hielte sonst
+#: passierte Tomaten für Salattomaten.
+GRUNDEINKAUF_NAMEN: dict[str, str] = {
+    "mehl": "weizenmehl",
+    "quark": "magerquark",
+    "streukäse": "reibekäse",
+}
+
+
 def _varianten(zeile: str) -> list[str]:
     """Die Posten einer Grundeinkauf-Zeile.
 
     "Kidneybohnen oder Kichererbsen" ist eine Zeile mit zwei Posten. Steht
     einer davon schon als Rezeptmenge auf dem Zettel, ist die Zeile gedeckt.
+    Dazu kommt das Stammdatenwort aus :data:`GRUNDEINKAUF_NAMEN`, falls der
+    Haushalt die Zutat anders nennt als die Stammdaten.
     """
     teile = [t.strip() for t in _ohne_menge(zeile).split(" oder ")]
-    return [t for t in teile if t]
+    teile = [t for t in teile if t]
+    for teil in list(teile):
+        gleich = GRUNDEINKAUF_NAMEN.get(teil) or GRUNDEINKAUF_NAMEN.get(_erstes_wort(teil))
+        if gleich:
+            teile.append(gleich)
+    return teile
 
 
 def hat_eigene_menge(zeile: str) -> bool:

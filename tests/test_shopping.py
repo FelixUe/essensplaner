@@ -446,7 +446,7 @@ def test_der_vorschlag_fuehrt_durch_die_vorraete():
         "Gefrierfach",
     ]
     assert all(len(posten) >= 3 for _, posten in gruppen)
-    for posten in ("Milch (2 l)", "Butter", "Eier (10 Stück)", "Mehl", "Kaffee"):
+    for posten in ("Milch (2 l)", "Butter", "Eier", "Mehl", "Kaffee"):
         assert posten in shopping.STANDARD_GRUNDEINKAUF
 
 
@@ -736,6 +736,21 @@ def test_zeile_mit_eigener_menge_bleibt_stehen():
     posten = _posten(gruppen, "grund:Milch (2 l)")
     assert posten is not None
     assert posten.hinweis == "steht auch als Rezeptmenge drauf"
+
+
+def test_haushaltswort_deckt_die_stammdatenzutat():
+    """ "Mehl" im Schrank ist das "Weizenmehl Type 550" der Stammdaten."""
+    liste = _liste("Weizenmehl Type 550", "Magerquark")
+    assert shopping.grundeinkauf_doppelt(["Mehl", "Quark oder Skyr"], liste) == {
+        "Mehl",
+        "Quark oder Skyr",
+    }
+
+
+def test_haushaltswort_trifft_nur_dieselbe_packung():
+    """Die Brücke bleibt eng: die Dose deckt die Salattomaten nicht."""
+    liste = _liste("Passierte Tomaten")
+    assert shopping.grundeinkauf_doppelt(["Tomaten", "Mehl"], liste) == set()
 
 
 def test_klammerzusatz_im_zutatennamen_stoert_nicht():
